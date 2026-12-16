@@ -55,9 +55,14 @@ export function ensureRoot(root) {
   if ((statSync(root).mode & 0o077) !== 0) chmodSync(root, 0o700);
 }
 
+/** Throws unless `id` is a meeting id, which can never leave the folder. */
+export function assertMeetingId(id) {
+  if (!MEETING_ID.test(id)) throw new Error(`Invalid meeting id: ${id}`);
+}
+
 /** The folder of meeting `id`: the id is checked before the disk is touched. */
 function meetingDir(root, id) {
-  if (!MEETING_ID.test(id)) throw new Error(`Invalid meeting id: ${id}`);
+  assertMeetingId(id);
   ensureRoot(root);
   return join(root, id);
 }
