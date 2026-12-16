@@ -21,7 +21,9 @@ const run = (mode, extra = {}) => {
 test("starts the helper with both channel files and stops it on request", async () => {
   const { dir, recording } = run("ok");
   assert.deepEqual(await recording.started, { channels: ["mic", "system"] });
-  await recording.stop();
+  const result = await recording.stop();
+  assert.equal(result.ok, true);
+  assert.deepEqual(result.frames, { mic: 100, system: 100 });
   assert.equal(readFileSync(join(dir, "mic.m4a"), "utf8"), "mic-audio");
   assert.equal(readFileSync(join(dir, "system.m4a"), "utf8"), "system-audio");
   rmSync(dir, { recursive: true });
@@ -54,6 +56,35 @@ test("calls onExit when the helper dies during a recording", async () => {
   const exited = new Promise((resolve) => recording.onExit(resolve));
   recording.process.kill("SIGKILL");
   const info = await exited;
+  assert.equal(info.expected, false);
+  rmSync(dir, { recursive: true });
+});
+
+test("reports audio that could not be written as a failed recording", async () => {
+  const { dir, recording } = run("write-errors");
+  await recording.started;
+  const result = await recording.stop();
+  assert.equal(result.ok, false);
+  assert.match(result.error, /12/);
+  assert.match(result.error, /mic/);
+  rmSync(dir, { recursive: true });
+});
+
+test("stop() resolves even when the helper could not be started at all", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "rec-"));
+  const recording = startRecording({ binary: "/definitely/missing/helper", dir, stopTimeoutMs: 50 });
+  await assert.rejects(recording.started, /ENOENT/);
+  const result = await recording.stop();
+  assert.equal(result.ok, false);
+  assert.match(result.error, /ENOENT/);
+  rmSync(dir, { recursive: true });
+});
+
+test("onExit registered after the helper exited is still called", async () => {
+  const { dir, recording } = run("start-and-exit");
+  await recording.started;
+  await new Promise((resolve) => setTimeout(resolve, 200));
+  const info = await new Promise((resolve) => recording.onExit(resolve));
   assert.equal(info.expected, false);
   rmSync(dir, { recursive: true });
 });

@@ -11,11 +11,19 @@ if (mode === "fail") {
   process.exit(2);
 }
 if (mode === "silent-exit") process.exit(3);
+if (mode === "start-and-exit") {
+  say({ event: "started", channels: ["mic"] });
+  process.exit(0);
+}
 say({ event: "started", channels: ["mic", "system"] });
 const stop = () => {
   writeFileSync(args.mic, "mic-audio");
   writeFileSync(args.system, "system-audio");
-  say({ event: "stopped" });
+  if (mode === "write-errors") {
+    say({ event: "stopped", frames: { mic: 0, system: 100 }, writeErrors: { mic: 12, system: 0 } });
+    process.exit(3);
+  }
+  say({ event: "stopped", frames: { mic: 100, system: 100 }, writeErrors: { mic: 0, system: 0 } });
   process.exit(0);
 };
 if (mode !== "ignore-stop") {
