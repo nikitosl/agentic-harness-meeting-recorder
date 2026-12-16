@@ -12,7 +12,8 @@
     "node": ">=22"
   },
   "scripts": {
-    "test": "node --test"
+    "test": "node --test 'test/*.test.mjs'",
+    "build:helper": "bash scripts/build-helper.sh"
   },
   "dependencies": {
     "ical.js": "^2.2.1"

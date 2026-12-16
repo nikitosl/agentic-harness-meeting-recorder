@@ -11,7 +11,7 @@ import { mergeChannels, transcribeFile } from "./transcript.mjs";
 /** whisper.cpp's whisper-server as the Agentic Harness setup runs it. */
 export const DEFAULT_WHISPER_URL = "http://127.0.0.1:8178/v1";
 
-const CHANNELS = { mic: "mic.webm", call: "system.webm" };
+const CHANNELS = { mic: "mic.m4a", call: "system.m4a" };
 
 /**
  * How long a channel may take on the speech server. whisper-server needs a
