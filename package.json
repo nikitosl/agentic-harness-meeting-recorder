@@ -1,0 +1,20 @@
+{
+  "name": "agentic-harness-meeting-recorder",
+  "version": "0.1.0",
+  "description": "Records Zoom meetings from Google Calendar on macOS and transcribes them locally for Agentic Harness",
+  "license": "MIT",
+  "type": "module",
+  "main": "src/index.mjs",
+  "exports": {
+    ".": "./src/index.mjs"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "test": "node --test"
+  },
+  "dependencies": {
+    "ical.js": "^2.2.1"
+  }
+}
