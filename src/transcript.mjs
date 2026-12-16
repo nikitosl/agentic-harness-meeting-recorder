@@ -19,18 +19,35 @@ const HALLUCINATIONS = [
 const tokens = (text) =>
   new Set(text.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? []);
 
-function similarity(a, b) {
-  const x = tokens(a);
-  const y = tokens(b);
-  if (!x.size || !y.size) return 0;
+/** Shorter microphone segments are always kept: "да" over someone else is a reply. */
+const MIN_ECHO_TOKENS = 3;
+
+/** Share of the microphone segment's words heard in the call audio. */
+function heardShare(micText, callText) {
+  const mic = tokens(micText);
+  const call = tokens(callText);
   let shared = 0;
-  for (const t of x) if (y.has(t)) shared += 1;
-  return shared / Math.min(x.size, y.size);
+  for (const t of mic) if (call.has(t)) shared += 1;
+  return mic.size ? shared / mic.size : 0;
 }
 
-function overlap(a, b) {
-  const shared = Math.min(a.end, b.end) - Math.max(a.start, b.start);
-  return shared > 0 ? shared / Math.max(a.end - a.start, 0.1) : 0;
+const sharedTime = (a, b) =>
+  Math.max(0, Math.min(a.end, b.end) - Math.max(a.start, b.start));
+
+/**
+ * The microphone repeats call audio played through the speakers. Whisper cuts
+ * the two channels differently, so the segment is compared with all call
+ * segments it overlaps.
+ */
+function isEcho(mic, call) {
+  if (tokens(mic.text).size < MIN_ECHO_TOKENS) return false;
+  const around = call.filter((t) => sharedTime(mic, t) > 0);
+  const covered = around.reduce((sum, t) => sum + sharedTime(mic, t), 0);
+  const duration = Math.max(mic.end - mic.start, 0.1);
+  return (
+    covered / duration >= 0.5 &&
+    heardShare(mic.text, around.map((t) => t.text).join(" ")) >= 0.6
+  );
 }
 
 const isSpeech = (segment) => {
@@ -47,7 +64,7 @@ const clean = (segments) =>
 export function mergeChannels(mic, call) {
   const them = clean(call).map((s) => ({ ...s, speaker: "them" }));
   const me = clean(mic)
-    .filter((s) => !them.some((t) => overlap(s, t) >= 0.5 && similarity(s.text, t.text) >= 0.6))
+    .filter((s) => !isEcho(s, them))
     .map((s) => ({ ...s, speaker: "me" }));
   return [...them, ...me]
     .sort((a, b) => a.start - b.start)
@@ -70,6 +87,14 @@ export async function transcribeFile(baseUrl, audio, filename, { fetch = globalT
   if (!response.ok) {
     throw new Error(`Speech server answered ${response.status}: ${(await response.text()).slice(0, 200)}`);
   }
-  const { segments = [] } = await response.json();
+  const { segments } = await response.json();
+  const timed =
+    Array.isArray(segments) &&
+    segments.every((s) => Number.isFinite(s?.start) && Number.isFinite(s?.end));
+  if (!timed) {
+    throw new Error(
+      "The speech server returned no timed segments; it must answer response_format=verbose_json with segments.",
+    );
+  }
   return segments.map((s) => ({ start: s.start, end: s.end, text: String(s.text ?? "").trim() }));
 }
