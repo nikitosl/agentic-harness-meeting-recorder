@@ -16,11 +16,10 @@ import {
 } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { MODES } from "./scheduler.mjs";
 
 export const DEFAULT_ROOT = join(homedir(), ".agentic-harness", "meetings");
 
-/** settings.json modes: ask, record without asking, or offer nothing. */
-const MODES = ["ask", "auto", "off"];
 const MEETING_ID = /^[\w-]+$/;
 /** How long a meeting stays in the handled list, so it is not asked about again. */
 const HANDLED_TTL_MS = 2 * 24 * 3600_000;
@@ -36,8 +35,24 @@ function readJson(path, fallback) {
 /** Write `data` as JSON to `path` through a temporary file and a rename. */
 export function writeJsonAtomic(path, data, { mode = 0o644 } = {}) {
   const temp = `${path}.${randomBytes(4).toString("hex")}.tmp`;
-  writeFileSync(temp, `${JSON.stringify(data, null, 2)}\n`, { mode });
-  renameSync(temp, path);
+  try {
+    writeFileSync(temp, `${JSON.stringify(data, null, 2)}\n`, { mode });
+    renameSync(temp, path);
+  } catch (error) {
+    rmSync(temp, { force: true });
+    throw error;
+  }
+}
+
+/**
+ * Create the meetings folder readable by its owner only. settings.json in it
+ * holds the secret calendar address and is written by the UI through the
+ * Agent Server with whatever mode that gives it; a private folder keeps other
+ * users of the Mac out regardless.
+ */
+export function ensureRoot(root) {
+  mkdirSync(root, { recursive: true, mode: 0o700 });
+  if ((statSync(root).mode & 0o077) !== 0) chmodSync(root, 0o700);
 }
 
 function meetingDir(root, id) {
@@ -68,7 +83,7 @@ export function meetingId(meeting, { timeZone } = {}) {
 
 /** Start a meeting folder with meeting.json in the `recording` state. */
 export function createMeeting(root, meeting, { now = new Date(), timeZone } = {}) {
-  mkdirSync(root, { recursive: true });
+  ensureRoot(root);
   let id = meetingId(meeting, { timeZone });
   // A second recording of the same occurrence gets its own folder.
   for (let n = 2; existsSync(join(root, id)); n += 1) {
@@ -102,12 +117,12 @@ export function updateRecording(root, id, patch) {
 }
 
 export function writeStatus(root, status, { now = new Date() } = {}) {
-  mkdirSync(root, { recursive: true });
-  writeJsonAtomic(join(root, "status.json"), { updatedAt: now.toISOString(), ...status });
+  ensureRoot(root);
+  writeJsonAtomic(join(root, "status.json"), { ...status, updatedAt: now.toISOString() });
 }
 
 export function writeUpcoming(root, upcoming) {
-  mkdirSync(root, { recursive: true });
+  ensureRoot(root);
   writeJsonAtomic(join(root, "upcoming.json"), upcoming);
 }
 
@@ -138,7 +153,7 @@ export function readRecorderState(root, { now = new Date() } = {}) {
 }
 
 export function writeRecorderState(root, { handled }) {
-  mkdirSync(root, { recursive: true });
+  ensureRoot(root);
   const entries = handled instanceof Map ? [...handled] : Object.entries(handled);
   writeJsonAtomic(join(root, "recorder-state.json"), { handled: Object.fromEntries(entries) });
 }

@@ -12,9 +12,12 @@ import {
   stopRequested,
   updateRecording,
   writeRecorderState,
+  ensureRoot,
+  writeJsonAtomic,
   writeStatus,
   writeUpcoming,
 } from "../src/store.mjs";
+import { mkdirSync } from "node:fs";
 
 const fresh = () => mkdtempSync(join(tmpdir(), "meetings-"));
 const json = (path) => JSON.parse(readFileSync(path, "utf8"));
@@ -128,4 +131,30 @@ test("a stop request is a file the UI creates and the recorder clears", () => {
 test("refuses ids that could leave the meetings folder", () => {
   assert.throws(() => updateRecording(fresh(), "../x", { state: "done" }), /Invalid meeting id/);
   assert.throws(() => stopRequested(fresh(), "a/b"), /Invalid meeting id/);
+});
+
+test("the meetings folder is private, so the calendar address in it is never readable by others", () => {
+  const parent = fresh();
+  const root = join(parent, "meetings");
+  ensureRoot(root);
+  assert.equal(statSync(root).mode & 0o777, 0o700);
+  chmodSync(root, 0o755);
+  writeUpcoming(root, []);
+  assert.equal(statSync(root).mode & 0o777, 0o700);
+  rmSync(parent, { recursive: true });
+});
+
+test("a failed atomic write leaves no temporary file behind", () => {
+  const root = fresh();
+  mkdirSync(join(root, "blocked.json"));
+  assert.throws(() => writeJsonAtomic(join(root, "blocked.json"), { a: 1 }));
+  assert.deepEqual(readdirSync(root), ["blocked.json"]);
+  rmSync(root, { recursive: true });
+});
+
+test("writeStatus always stamps the time of the write", () => {
+  const root = fresh();
+  writeStatus(root, { updatedAt: "2000-01-01T00:00:00.000Z", recording: null }, { now: new Date("2026-12-16T08:00:00Z") });
+  assert.equal(json(join(root, "status.json")).updatedAt, "2026-12-16T08:00:00.000Z");
+  rmSync(root, { recursive: true });
 });

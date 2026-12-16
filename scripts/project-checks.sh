@@ -3,5 +3,5 @@
 set -euo pipefail
 
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
-[[ -d node_modules ]] || npm ci --silent
+if [[ -f package-lock.json && ! -d node_modules ]]; then npm ci --silent; fi
 node --test
