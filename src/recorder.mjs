@@ -52,6 +52,8 @@ export function createRecorder({
   let fetchedAt = 0;
   let fetchedUrl = "";
   let current = null;
+  /** The clock of the latest tick, for answers that arrive between ticks. */
+  let latest = new Date(0);
   const pending = new Set();
   const { handled } = readRecorderState(root);
 
@@ -84,10 +86,12 @@ export function createRecorder({
   async function refreshCalendar(now, { calendarUrl }) {
     if (!calendarUrl) {
       meetings = [];
+      fetchedUrl = "";
       calendar = { state: "missing", checkedAt: now.toISOString(), error: null };
       return;
     }
     if (calendarUrl === fetchedUrl && now - fetchedAt < CALENDAR_REFRESH_MS) return;
+    const sameCalendar = calendarUrl === fetchedUrl;
     fetchedAt = +now;
     fetchedUrl = calendarUrl;
     try {
@@ -95,6 +99,9 @@ export function createRecorder({
       meetings = meetingsBetween(ics, new Date(now - 3600_000), new Date(+now + UPCOMING_MS));
       calendar = { state: "ok", checkedAt: now.toISOString(), error: null };
     } catch (error) {
+      // A passing failure keeps the meetings already read; a new address that
+      // fails must not leave the old calendar's meetings in charge.
+      if (!sameCalendar) meetings = [];
       calendar = { state: "error", checkedAt: now.toISOString(), error: redact(error.message, calendarUrl) };
     }
   }
@@ -116,32 +123,40 @@ export function createRecorder({
     );
   }
 
+  /** Start recording; true when the helper started and nobody stopped it meanwhile. */
   async function begin(meeting, now) {
-    if (current) return;
+    if (current) return false;
     const { id, dir } = createMeeting(root, meeting, { now, timeZone });
     const recording = startRecording({ dir });
-    current = { id, meeting, recording, startedAt: now, zoomSeen: false, quiet: 0 };
+    const entry = { id, meeting, recording, startedAt: now, zoomSeen: false, quiet: 0 };
+    // Settles once: a stop that comes during startup waits for it.
+    entry.ready = Promise.resolve(recording.started).then(
+      () => true,
+      (error) => {
+        if (current === entry) current = null;
+        updateRecording(root, id, { state: "failed", stoppedAt: now.toISOString(), error: error.message });
+        return false;
+      },
+    );
+    current = entry;
     recording.onExit((info) => {
-      if (current?.id !== id || info.expected) return;
+      if (current !== entry || info.expected) return;
       current = null;
       updateRecording(root, id, { state: "failed", stoppedAt: new Date().toISOString(), error: info.error });
       publish(new Date());
     });
-    try {
-      await recording.started;
-    } catch (error) {
-      if (current?.id === id) current = null;
-      updateRecording(root, id, { state: "failed", stoppedAt: now.toISOString(), error: error.message });
-    }
+    const ok = await entry.ready;
     publish(now);
+    return ok && current === entry;
   }
 
   async function finish(now) {
     if (!current) return;
-    const { id, recording } = current;
+    const { id, recording, ready } = current;
     current = null;
     clearStop(root, id);
     publish(now);
+    if (!(await ready)) return;
     const result = await recording.stop();
     if (!result.ok) {
       updateRecording(root, id, { state: "failed", stoppedAt: now.toISOString(), error: result.error });
@@ -149,6 +164,18 @@ export function createRecorder({
     }
     updateRecording(root, id, { state: "transcribing", stoppedAt: now.toISOString() });
     track(transcribe(root, id));
+  }
+
+  /** Whether a late "record" answer still applies to what is on disk now. */
+  function stillWanted(meeting, calendarUrl) {
+    const settings = readSettings(root);
+    return (
+      !current &&
+      settings.mode !== "off" &&
+      settings.calendarUrl === calendarUrl &&
+      meetings.some((m) => m.occurrenceId === meeting.occurrenceId) &&
+      latest < meeting.end
+    );
   }
 
   async function checkRecording(now) {
@@ -171,6 +198,7 @@ export function createRecorder({
   return {
     /** One step of the loop; the app calls it every half minute or so. */
     async tick(now = new Date()) {
+      latest = now;
       const settings = readSettings(root);
       await refreshCalendar(now, settings);
       if (current) await checkRecording(now);
@@ -184,14 +212,14 @@ export function createRecorder({
         const { meeting } = action;
         handle(meeting, now);
         if (action.type === "record") {
-          track(begin(meeting, now).then(() => notifyRecording(meeting)));
+          track(begin(meeting, now).then((ok) => ok && notifyRecording(meeting)));
         } else {
           // The question may wait for the user; the loop goes on meanwhile.
           track(
             Promise.resolve(ask(meeting)).then(async (answer) => {
-              if (answer !== "record") return;
+              if (answer !== "record" || !stillWanted(meeting, settings.calendarUrl)) return;
               openUrl(meeting.zoomUrl);
-              await begin(meeting, new Date(Math.max(+now, Date.now())));
+              await begin(meeting, new Date(Math.max(+latest, Date.now())));
             }),
           );
         }
