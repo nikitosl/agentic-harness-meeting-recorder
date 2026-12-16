@@ -55,8 +55,10 @@ export function ensureRoot(root) {
   if ((statSync(root).mode & 0o077) !== 0) chmodSync(root, 0o700);
 }
 
+/** The folder of meeting `id`: the id is checked before the disk is touched. */
 function meetingDir(root, id) {
   if (!MEETING_ID.test(id)) throw new Error(`Invalid meeting id: ${id}`);
+  ensureRoot(root);
   return join(root, id);
 }
 
@@ -110,7 +112,6 @@ export function createMeeting(root, meeting, { now = new Date(), timeZone } = {}
 
 /** Merge `patch` into meeting.json's `recording`. */
 export function updateRecording(root, id, patch) {
-  ensureRoot(root);
   const path = join(meetingDir(root, id), "meeting.json");
   const meeting = readJson(path, null);
   if (!meeting) throw new Error(`No meeting ${id}`);
@@ -145,6 +146,7 @@ export function readSettings(root) {
 
 /** Meetings already asked about, skipped or recorded, with when that happened. */
 export function readRecorderState(root, { now = new Date() } = {}) {
+  ensureRoot(root);
   const raw = readJson(join(root, "recorder-state.json"), {});
   const handled = new Map(
     Object.entries(raw?.handled ?? {}).filter(
