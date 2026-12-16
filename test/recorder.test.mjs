@@ -17,7 +17,12 @@ const ICS = (start, end, extra = []) =>
 const at = (time) => new Date(`2026-12-16T${time}:00Z`);
 const json = (path) => JSON.parse(readFileSync(path, "utf8"));
 
-function setup({ mode = "ask", ics = ICS("20261216T110000Z", "20261216T114500Z"), answer = "record" } = {}) {
+function setup({
+  mode = "ask",
+  ics = ICS("20261216T110000Z", "20261216T114500Z"),
+  answer = "record",
+  started = () => Promise.resolve({ channels: ["mic", "system"] }),
+} = {}) {
   const root = mkdtempSync(join(tmpdir(), "meetings-"));
   writeFileSync(join(root, "settings.json"), JSON.stringify({ mode, calendarUrl: "https://cal/secret.ics" }));
   const log = [];
@@ -28,12 +33,13 @@ function setup({ mode = "ask", ics = ICS("20261216T110000Z", "20261216T114500Z")
     root,
     fetchCalendar: async (url) => {
       log.push(["fetch", url]);
-      if (ics instanceof Error) throw ics;
-      return ics;
+      const body = typeof ics === "function" ? ics(url) : ics;
+      if (body instanceof Error) throw body;
+      return body;
     },
     ask: async (meeting) => {
       log.push(["ask", meeting.title]);
-      return answer;
+      return typeof answer === "function" ? answer() : answer;
     },
     notifyRecording: (meeting) => log.push(["recording", meeting.title]),
     openUrl: (url) => log.push(["open", url]),
@@ -41,7 +47,7 @@ function setup({ mode = "ask", ics = ICS("20261216T110000Z", "20261216T114500Z")
     startRecording: ({ dir }) => {
       log.push(["start", dir]);
       const recording = {
-        started: Promise.resolve({ channels: ["mic", "system"] }),
+        started: started(),
         onExit: (listener) => { helperExit = listener; },
         stop: async () => {
           log.push(["stop"]);
@@ -60,6 +66,7 @@ function setup({ mode = "ask", ics = ICS("20261216T110000Z", "20261216T114500Z")
   return {
     root, log, recorder,
     setZoom: (value) => { zoom = value; },
+    setSettings: (settings) => writeFileSync(join(root, "settings.json"), JSON.stringify(settings)),
     killHelper: () => helperExit?.({ ok: false, error: "The recording helper stopped unexpectedly (code 1).", expected: false }),
     meetingDirs: () => readdirSync(root).filter((name) => /^\d{8}-/.test(name)),
   };
@@ -208,5 +215,120 @@ test("after a crash, a meeting left recording is transcribed with what was saved
   await recorder.idle();
   assert.ok(log.some(([e, value]) => e === "transcribe" && value === id));
   assert.equal(json(join(root, id, "meeting.json")).recording.state, "transcribing");
+  rmSync(root, { recursive: true });
+});
+
+function deferred() {
+  let resolve;
+  let reject;
+  const promise = new Promise((res, rej) => { resolve = res; reject = rej; });
+  return { promise, resolve, reject };
+}
+
+test("a late answer does not record once recording was turned off", async () => {
+  const reply = deferred();
+  const { root, log, recorder, setSettings, meetingDirs } = setup({ answer: () => reply.promise });
+  await recorder.tick(at("11:00"));
+  setSettings({ mode: "off", calendarUrl: "https://cal/secret.ics" });
+  reply.resolve("record");
+  await recorder.idle();
+  assert.equal(log.filter(([e]) => e === "open").length, 0);
+  assert.deepEqual(meetingDirs(), []);
+  rmSync(root, { recursive: true });
+});
+
+test("a late answer does not record a meeting that is already over", async () => {
+  const reply = deferred();
+  const { root, log, recorder, meetingDirs } = setup({ answer: () => reply.promise });
+  await recorder.tick(at("11:00"));
+  await recorder.tick(at("11:50"));
+  reply.resolve("record");
+  await recorder.idle();
+  assert.equal(log.filter(([e]) => e === "open").length, 0);
+  assert.deepEqual(meetingDirs(), []);
+  rmSync(root, { recursive: true });
+});
+
+test("a stop while the helper is starting waits for it and keeps one outcome", async () => {
+  const start = deferred();
+  const { root, log, recorder, meetingDirs } = setup({ mode: "auto", started: () => start.promise });
+  await recorder.tick(at("11:00"));
+  const stopping = recorder.stop(at("11:01"));
+  start.reject(new Error("Microphone access was denied."));
+  await stopping;
+  await recorder.idle();
+  const [id] = meetingDirs();
+  const { recording } = json(join(root, id, "meeting.json"));
+  assert.equal(recording.state, "failed");
+  assert.match(recording.error, /Microphone/);
+  assert.equal(log.filter(([e]) => e === "transcribe").length, 0);
+  assert.equal(log.filter(([e]) => e === "recording").length, 0);
+  rmSync(root, { recursive: true });
+});
+
+test("a stop while the helper is starting stops it once it has started", async () => {
+  const start = deferred();
+  const { root, log, recorder, meetingDirs } = setup({ mode: "auto", started: () => start.promise });
+  await recorder.tick(at("11:00"));
+  const stopping = recorder.stop(at("11:01"));
+  start.resolve({ channels: ["mic", "system"] });
+  await stopping;
+  await recorder.idle();
+  const [id] = meetingDirs();
+  assert.equal(json(join(root, id, "meeting.json")).recording.state, "transcribing");
+  assert.equal(log.filter(([e]) => e === "stop").length, 1);
+  assert.equal(log.filter(([e]) => e === "transcribe").length, 1);
+  rmSync(root, { recursive: true });
+});
+
+test("says it is recording only when the helper really started", async () => {
+  const { root, log, recorder } = setup({
+    mode: "auto",
+    started: () => Promise.reject(new Error("Microphone access was denied.")),
+  });
+  await recorder.tick(at("11:00"));
+  await recorder.idle();
+  assert.equal(log.filter(([e]) => e === "recording").length, 0);
+  assert.equal(json(join(root, "status.json")).recording, null);
+  rmSync(root, { recursive: true });
+});
+
+test("meetings of the old calendar are dropped when a new address fails", async () => {
+  const good = ICS("20261216T110000Z", "20261216T114500Z");
+  const { root, log, recorder, setSettings, meetingDirs } = setup({
+    ics: (url) => (url.includes("new") ? new Error("HTTP 404") : good),
+  });
+  await recorder.tick(at("10:30"));
+  setSettings({ mode: "ask", calendarUrl: "https://cal/new.ics" });
+  await recorder.tick(at("11:00"));
+  await recorder.idle();
+  assert.equal(log.filter(([e]) => e === "ask").length, 0);
+  assert.deepEqual(json(join(root, "upcoming.json")), []);
+  assert.deepEqual(meetingDirs(), []);
+  rmSync(root, { recursive: true });
+});
+
+test("keeps the meetings it has when the same address fails for a moment", async () => {
+  let fail = false;
+  const good = ICS("20261216T110000Z", "20261216T114500Z");
+  const { root, log, recorder } = setup({ ics: () => (fail ? new Error("offline") : good) });
+  await recorder.tick(at("10:50"));
+  fail = true;
+  await recorder.tick(at("11:00"));
+  await recorder.idle();
+  assert.equal(json(join(root, "status.json")).calendar.state, "error");
+  assert.equal(log.filter(([e]) => e === "ask").length, 1);
+  rmSync(root, { recursive: true });
+});
+
+test("reads the calendar at once when its address is removed and put back", async () => {
+  const { root, log, recorder, setSettings } = setup();
+  await recorder.tick(at("09:00"));
+  setSettings({ mode: "ask" });
+  await recorder.tick(at("09:01"));
+  setSettings({ mode: "ask", calendarUrl: "https://cal/secret.ics" });
+  await recorder.tick(at("09:02"));
+  assert.equal(json(join(root, "status.json")).calendar.state, "ok");
+  assert.equal(log.filter(([e]) => e === "fetch").length, 2);
   rmSync(root, { recursive: true });
 });
