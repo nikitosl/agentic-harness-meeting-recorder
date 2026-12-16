@@ -158,3 +158,23 @@ test("writeStatus always stamps the time of the write", () => {
   assert.equal(json(join(root, "status.json")).updatedAt, "2026-12-16T08:00:00.000Z");
   rmSync(root, { recursive: true });
 });
+
+test("reading the settings makes a folder the UI created loosely private", () => {
+  const parent = fresh();
+  const root = join(parent, "meetings");
+  mkdirSync(root, { mode: 0o755 });
+  chmodSync(root, 0o755);
+  writeFileSync(join(root, "settings.json"), JSON.stringify({ calendarUrl: "https://x/basic.ics" }), { mode: 0o644 });
+  readSettings(root);
+  assert.equal(statSync(root).mode & 0o777, 0o700);
+  rmSync(parent, { recursive: true });
+});
+
+test("updating a recording keeps the folder private too", () => {
+  const root = fresh();
+  const { id } = createMeeting(root, SYNC, { now: new Date(), timeZone: "UTC" });
+  chmodSync(root, 0o755);
+  updateRecording(root, id, { state: "done" });
+  assert.equal(statSync(root).mode & 0o777, 0o700);
+  rmSync(root, { recursive: true });
+});

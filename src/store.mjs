@@ -110,6 +110,7 @@ export function createMeeting(root, meeting, { now = new Date(), timeZone } = {}
 
 /** Merge `patch` into meeting.json's `recording`. */
 export function updateRecording(root, id, patch) {
+  ensureRoot(root);
   const path = join(meetingDir(root, id), "meeting.json");
   const meeting = readJson(path, null);
   if (!meeting) throw new Error(`No meeting ${id}`);
@@ -131,6 +132,7 @@ export function writeUpcoming(root, upcoming) {
  * made readable by its owner only whenever it is read.
  */
 export function readSettings(root) {
+  ensureRoot(root);
   const path = join(root, "settings.json");
   if (existsSync(path) && (statSync(path).mode & 0o077) !== 0) chmodSync(path, 0o600);
   const raw = readJson(path, {});
