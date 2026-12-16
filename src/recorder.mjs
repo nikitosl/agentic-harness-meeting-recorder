@@ -1,0 +1,233 @@
+/**
+ * The recorder's loop, without Electron: read the calendar, offer or start a
+ * recording when a Zoom meeting begins, stop it when the UI asks or the call
+ * ends, and hand the audio to transcription. Everything that touches the
+ * outside world comes in through `deps`, so the loop is tested with fakes;
+ * src/electron.mjs supplies the real notifications, tray and helper.
+ */
+import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+import { meetingsBetween } from "./calendar.mjs";
+import { dueActions } from "./scheduler.mjs";
+import {
+  clearStop,
+  createMeeting,
+  readRecorderState,
+  readSettings,
+  stopRequested,
+  updateRecording,
+  writeRecorderState,
+  writeStatus,
+  writeUpcoming,
+} from "./store.mjs";
+
+/** How often the calendar address is fetched again. */
+export const CALENDAR_REFRESH_MS = 5 * 60_000;
+/** How far ahead upcoming.json looks. */
+const UPCOMING_MS = 24 * 3600_000;
+/** Checks in a row without a Zoom call before a recording stops. */
+const ZOOM_QUIET_CHECKS = 2;
+
+/** An error message without the secret calendar address or any other URL. */
+function redact(message, calendarUrl) {
+  let text = String(message ?? "");
+  if (calendarUrl) text = text.split(calendarUrl).join("<calendar address>");
+  return text.replace(/https?:\/\/\S+/g, "<address>");
+}
+
+export function createRecorder({
+  root,
+  fetchCalendar,
+  ask,
+  notifyRecording = () => {},
+  openUrl = () => {},
+  zoomActive = async () => false,
+  startRecording,
+  transcribe,
+  onChange = () => {},
+  timeZone,
+}) {
+  let meetings = [];
+  let calendar = { state: "missing", checkedAt: null, error: null };
+  let fetchedAt = 0;
+  let fetchedUrl = "";
+  let current = null;
+  const pending = new Set();
+  const { handled } = readRecorderState(root);
+
+  /** Track background work, so tests (and shutdown) can wait for it. */
+  const track = (promise) => {
+    const tracked = Promise.resolve(promise)
+      .catch(() => {})
+      .finally(() => pending.delete(tracked));
+    pending.add(tracked);
+    return tracked;
+  };
+
+  const handle = (meeting, now) => {
+    handled.set(meeting.occurrenceId, now.toISOString());
+    writeRecorderState(root, { handled });
+  };
+
+  const publish = (now) => {
+    const recording = current
+      ? { meetingId: current.id, startedAt: current.startedAt.toISOString() }
+      : null;
+    writeStatus(root, { calendar, recording }, { now });
+    onChange({
+      calendar,
+      recording: current ? { id: current.id, title: current.meeting.title, startedAt: current.startedAt } : null,
+      meetings,
+    });
+  };
+
+  async function refreshCalendar(now, { calendarUrl }) {
+    if (!calendarUrl) {
+      meetings = [];
+      calendar = { state: "missing", checkedAt: now.toISOString(), error: null };
+      return;
+    }
+    if (calendarUrl === fetchedUrl && now - fetchedAt < CALENDAR_REFRESH_MS) return;
+    fetchedAt = +now;
+    fetchedUrl = calendarUrl;
+    try {
+      const ics = await fetchCalendar(calendarUrl);
+      meetings = meetingsBetween(ics, new Date(now - 3600_000), new Date(+now + UPCOMING_MS));
+      calendar = { state: "ok", checkedAt: now.toISOString(), error: null };
+    } catch (error) {
+      calendar = { state: "error", checkedAt: now.toISOString(), error: redact(error.message, calendarUrl) };
+    }
+  }
+
+  function writePlan(now, mode) {
+    writeUpcoming(
+      root,
+      meetings
+        .filter((m) => m.zoomUrl && m.start >= now && m.start < +now + UPCOMING_MS)
+        .map((m) => ({
+          occurrenceId: m.occurrenceId,
+          title: m.title,
+          start: m.start.toISOString(),
+          end: m.end.toISOString(),
+          zoomUrl: m.zoomUrl,
+          attendeeCount: m.attendees?.length ?? 0,
+          plan: mode === "off" || handled.has(m.occurrenceId) ? "skip" : mode === "auto" ? "record" : "ask",
+        })),
+    );
+  }
+
+  async function begin(meeting, now) {
+    if (current) return;
+    const { id, dir } = createMeeting(root, meeting, { now, timeZone });
+    const recording = startRecording({ dir });
+    current = { id, meeting, recording, startedAt: now, zoomSeen: false, quiet: 0 };
+    recording.onExit((info) => {
+      if (current?.id !== id || info.expected) return;
+      current = null;
+      updateRecording(root, id, { state: "failed", stoppedAt: new Date().toISOString(), error: info.error });
+      publish(new Date());
+    });
+    try {
+      await recording.started;
+    } catch (error) {
+      if (current?.id === id) current = null;
+      updateRecording(root, id, { state: "failed", stoppedAt: now.toISOString(), error: error.message });
+    }
+    publish(now);
+  }
+
+  async function finish(now) {
+    if (!current) return;
+    const { id, recording } = current;
+    current = null;
+    clearStop(root, id);
+    publish(now);
+    const result = await recording.stop();
+    if (!result.ok) {
+      updateRecording(root, id, { state: "failed", stoppedAt: now.toISOString(), error: result.error });
+      return;
+    }
+    updateRecording(root, id, { state: "transcribing", stoppedAt: now.toISOString() });
+    track(transcribe(root, id));
+  }
+
+  async function checkRecording(now) {
+    if (stopRequested(root, current.id)) return finish(now);
+    if (await zoomActive()) {
+      current.zoomSeen = true;
+      current.quiet = 0;
+      return undefined;
+    }
+    if (current.zoomSeen) {
+      current.quiet += 1;
+      if (current.quiet >= ZOOM_QUIET_CHECKS) return finish(now);
+      return undefined;
+    }
+    // A call that never showed up in Zoom: stop at the scheduled end.
+    if (now > current.meeting.end) return finish(now);
+    return undefined;
+  }
+
+  return {
+    /** One step of the loop; the app calls it every half minute or so. */
+    async tick(now = new Date()) {
+      const settings = readSettings(root);
+      await refreshCalendar(now, settings);
+      if (current) await checkRecording(now);
+      for (const action of dueActions({
+        meetings,
+        now,
+        mode: settings.mode,
+        handled: new Set(handled.keys()),
+        recording: Boolean(current),
+      })) {
+        const { meeting } = action;
+        handle(meeting, now);
+        if (action.type === "record") {
+          track(begin(meeting, now).then(() => notifyRecording(meeting)));
+        } else {
+          // The question may wait for the user; the loop goes on meanwhile.
+          track(
+            Promise.resolve(ask(meeting)).then(async (answer) => {
+              if (answer !== "record") return;
+              openUrl(meeting.zoomUrl);
+              await begin(meeting, new Date(Math.max(+now, Date.now())));
+            }),
+          );
+        }
+      }
+      writePlan(now, settings.mode);
+      publish(now);
+    },
+
+    /** Stop the current recording, as from the tray menu. */
+    stop: (now = new Date()) => finish(now),
+
+    /** Meetings left `recording` by a crash are transcribed with what was saved. */
+    async recover() {
+      if (!existsSync(root)) return;
+      for (const id of readdirSync(root)) {
+        const path = join(root, id, "meeting.json");
+        if (!/^[\w-]+$/.test(id) || !existsSync(path)) continue;
+        let meeting;
+        try {
+          meeting = JSON.parse(readFileSync(path, "utf8"));
+        } catch {
+          continue;
+        }
+        if (meeting.recording?.state !== "recording" && meeting.recording?.state !== "transcribing") continue;
+        updateRecording(root, id, { state: "transcribing" });
+        track(transcribe(root, id));
+      }
+    },
+
+    /** Resolves when background work started so far has finished. */
+    async idle() {
+      while (pending.size) await Promise.all([...pending]);
+    },
+
+    get recording() {
+      return current ? { id: current.id, title: current.meeting.title, startedAt: current.startedAt } : null;
+    },
+  };
+}
