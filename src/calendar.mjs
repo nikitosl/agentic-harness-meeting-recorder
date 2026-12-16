@@ -45,13 +45,50 @@ function attendees(vevent) {
     }));
 }
 
-function toMeeting(event, start, end) {
+/** Offset of `timeZone` from UTC at `instant`, in milliseconds. */
+function zoneOffset(instant, timeZone) {
+  const parts = Object.fromEntries(
+    new Intl.DateTimeFormat("en-US", {
+      timeZone,
+      hourCycle: "h23",
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+      hour: "2-digit",
+      minute: "2-digit",
+      second: "2-digit",
+    })
+      .formatToParts(instant)
+      .map((p) => [p.type, Number(p.value)]),
+  );
+  const wall = Date.UTC(parts.year, parts.month - 1, parts.day, parts.hour, parts.minute, parts.second);
+  return wall - instant;
+}
+
+/**
+ * The instant of an iCal time. ical.js reads a TZID the feed does not
+ * describe as local time; such times are converted with the system's time
+ * zone database instead. Throws for a zone name it does not know.
+ */
+function toDate(time) {
+  if (time.zone?.tzid !== "floating" || !time.timezone) return time.toJSDate();
+  const wall = Date.UTC(time.year, time.month - 1, time.day, time.hour, time.minute, time.second);
+  try {
+    // Twice, so a guess on the other side of a DST change is corrected.
+    const first = wall - zoneOffset(wall, time.timezone);
+    return new Date(wall - zoneOffset(first, time.timezone));
+  } catch {
+    throw new Error(`unknown time zone "${time.timezone}"`);
+  }
+}
+
+function toMeeting(event, occurrenceId, start, end) {
   const vevent = event.component;
   const organizer = vevent.getFirstProperty("organizer");
   const description = plainText(event.description);
   return {
     uid: event.uid,
-    occurrenceId: `${event.uid}/${start.toISOString()}`,
+    occurrenceId,
     title: event.summary ?? "",
     start,
     end,
@@ -83,10 +120,17 @@ function parse(icsText) {
   return root;
 }
 
-/** Timed, not cancelled meetings that start in [from, to), oldest first. */
-export function meetingsBetween(icsText, from, to) {
+/**
+ * Timed, not cancelled meetings that start in [from, to), oldest first.
+ * An occurrence of a series keeps the id of its original date (RECURRENCE-ID)
+ * when it is moved, and a single meeting is identified by its UID, so a
+ * moved meeting is still the same meeting. Events that cannot be read, such
+ * as ones in an unknown time zone, are skipped and reported to `onWarning`.
+ */
+export function meetingsBetween(icsText, from, to, { onWarning = () => {} } = {}) {
   const root = parse(icsText);
   const masters = new Map();
+  const orphans = [];
   const exceptions = [];
   for (const vevent of root.getAllSubcomponents("vevent")) {
     const event = new ICAL.Event(vevent);
@@ -96,29 +140,56 @@ export function meetingsBetween(icsText, from, to) {
   for (const exception of exceptions) {
     const master = masters.get(exception.uid);
     if (master) master.relateException(exception);
-    else masters.set(`${exception.uid}#${exception.recurrenceId}`, exception);
+    else orphans.push(exception);
   }
 
   const meetings = [];
-  const keep = (event, startTime, endTime) => {
+  const keep = (event, occurrenceId, startTime, endTime) => {
     if (startTime.isDate || isCancelled(event)) return;
-    const start = startTime.toJSDate();
-    if (start >= from && start < to) {
-      meetings.push(toMeeting(event, start, endTime.toJSDate()));
+    try {
+      const start = toDate(startTime);
+      if (start >= from && start < to) {
+        meetings.push(toMeeting(event, occurrenceId, start, toDate(endTime)));
+      }
+    } catch (error) {
+      onWarning(`Skipped "${event.summary ?? event.uid}": ${error.message}`);
+    }
+  };
+  const seriesId = (event, recurrenceTime) => {
+    try {
+      return `${event.uid}/${toDate(recurrenceTime).toISOString()}`;
+    } catch {
+      return `${event.uid}/${recurrenceTime.toString()}`;
     }
   };
 
   for (const event of masters.values()) {
     if (!event.isRecurring()) {
-      keep(event, event.startDate, event.endDate);
+      keep(event, event.uid, event.startDate, event.endDate);
       continue;
+    }
+    // Moved occurrences are checked on their own: a move can bring one into
+    // the window from a date outside it, or take one out.
+    for (const exception of Object.values(event.exceptions)) {
+      keep(exception, seriesId(event, exception.recurrenceId), exception.startDate, exception.endDate);
     }
     const iterator = event.iterator();
     for (let next = iterator.next(); next; next = iterator.next()) {
-      if (next.toJSDate() >= to) break;
+      let at;
+      try {
+        at = toDate(next);
+      } catch (error) {
+        onWarning(`Skipped "${event.summary ?? event.uid}": ${error.message}`);
+        break;
+      }
+      if (at >= to) break;
       const details = event.getOccurrenceDetails(next);
-      keep(details.item, details.startDate, details.endDate);
+      if (details.item !== event) continue;
+      keep(event, seriesId(event, next), details.startDate, details.endDate);
     }
+  }
+  for (const orphan of orphans) {
+    keep(orphan, seriesId(orphan, orphan.recurrenceId), orphan.startDate, orphan.endDate);
   }
   return meetings.sort((a, b) => a.start - b.start);
 }

@@ -24,6 +24,13 @@ rename), so a reader never sees half a file.
     stop                 UI: an empty file asking the recorder to stop
 ```
 
+The folder is private: the recorder creates `~/.agentic-harness/meetings/`
+with mode 0700 and tightens it if it is looser, so no other user of the Mac
+can read anything in it, `settings.json` with the secret calendar address
+included. The UI must not loosen it. Writers should still create
+`settings.json` with mode 0600 (the recorder also tightens the file when it
+reads it).
+
 `<id>` is `YYYYMMDD-HHMM-<8 hex digits>`, local start time plus a hash of the
 calendar occurrence, so it always matches `/^[\w-]+$/`.
 
@@ -35,9 +42,9 @@ calendar occurrence, so it always matches `/^[\w-]+$/`.
 
 - `mode`: `ask` (notify and ask), `auto` (record without asking) or `off`.
   Missing or unknown means `ask`.
-- `calendarUrl`: the calendar's secret iCal address. It is a credential: the
-  recorder keeps the file readable by the user only (mode 0600), and neither
-  side prints it, logs it or shows it back. The UI only shows whether it is set.
+- `calendarUrl`: the calendar's secret iCal address. It is a credential:
+  neither side prints it, logs it or shows it back, and the UI only shows
+  whether it is set. See the folder permissions above.
 
 ## status.json
 
@@ -103,12 +110,46 @@ An array, oldest first, of Zoom meetings starting in the next 24 hours:
 Times are seconds from the start of the recording. `speaker` is `me` (the
 microphone) or `them` (the call audio).
 
-## <id>/state.json and <id>/analysis.json
+## <id>/state.json
 
-Owned by the UI and by the analysing agent; the recorder never touches them.
-`state.json` holds `project`, `analysisConversationId` and `backlog`;
-`analysis.json` holds `summary`, `decisions`, `tasks` and `risks`, each point
-with `text` and an optional `at` in seconds.
+Written by the UI only; the recorder never touches it. Every field is
+optional; a missing or unreadable file means `{}`.
+
+```json
+{
+  "project": "/Users/me/code/agentic-harness",
+  "analysisConversationId": "4f1c...",
+  "backlog": [{ "text": "Import meetings", "project": "/Users/me/code/agentic-harness", "itemId": "b6a1..." }]
+}
+```
+
+- `project` (string): the working directory of the project the meeting
+  belongs to. An empty string means the user chose no project; a missing
+  field means none was chosen and the UI may guess one from the title.
+- `analysisConversationId` (string): the agent conversation analysing it.
+- `backlog` (array): backlog items made from the meeting. `text` is the
+  analysis task or transcript quote the item came from, `project` the
+  working directory whose `.agent/backlog.json` holds it, `itemId` its id.
+
+## <id>/analysis.json
+
+Written by the analysing agent; the recorder never touches it. Its presence
+means the analysis is done.
+
+```json
+{
+  "summary": "Agreed to record meetings locally.",
+  "decisions": [{ "text": "Record locally", "at": 252 }],
+  "tasks": [{ "text": "Import meetings", "owner": "Nikita", "due": "Friday", "at": 1335 }],
+  "risks": [{ "text": "Consent outside Zoom" }]
+}
+```
+
+- `summary` (string, required): three to five sentences.
+- `decisions`, `tasks`, `risks` (arrays, required, may be empty) of points
+  with `text` (string, required) and `at` (number, optional: seconds from the
+  start of the recording). Tasks may also have `owner` and `due` (strings).
+  Readers ignore points without `text` and fields of the wrong type.
 
 ## <id>/stop
 
