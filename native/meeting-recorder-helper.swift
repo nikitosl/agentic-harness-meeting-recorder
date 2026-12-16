@@ -6,7 +6,8 @@
 //
 // It prints JSON lines: {"event":"started","channels":["mic","system"]},
 // {"event":"error","message":"..."} and {"event":"stopped"}. A channel that
-// cannot start is reported and left out; with neither channel it exits 2.
+// cannot start is reported and left out; with neither channel it exits 2,
+// and it exits 3 when audio could not be written to a file.
 //
 // The approach follows Apple's process tap API as used by AudioCap
 // (github.com/insidegui/AudioCap, BSD-2-Clause).
@@ -214,7 +215,8 @@ func finish() {
         "frames": ["mic": mic.frames, "system": call.frames],
         "writeErrors": ["mic": mic.writeErrors, "system": call.writeErrors],
     ])
-    exit(0)
+    // Audio that could not be written makes the recording unusable.
+    exit(mic.writeErrors + call.writeErrors > 0 ? 3 : 0)
 }
 
 signal(SIGTERM, SIG_IGN)
