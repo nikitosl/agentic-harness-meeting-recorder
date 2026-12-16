@@ -95,3 +95,41 @@ test("an empty channel file counts as not recorded", async () => {
   assert.equal(json(join(dir, "meeting.json")).recording.state, "done");
   rmSync(root, { recursive: true });
 });
+
+test("refuses an id that could leave the meetings folder before touching any file", async () => {
+  const parent = mkdtempSync(join(tmpdir(), "meetings-"));
+  const root = join(parent, "meetings");
+  const victim = join(parent, "victim");
+  const { mkdirSync } = await import("node:fs");
+  mkdirSync(victim);
+  writeFileSync(join(victim, "mic.webm"), "secret");
+  const { fetch, calls } = server({ "mic.webm": [] });
+  await assert.rejects(transcribeMeeting(root, "../victim", { whisperUrl: "http://x/v1", fetch }), /Invalid meeting id/);
+  assert.equal(calls.length, 0);
+  assert.equal(existsSync(join(victim, "transcript.json")), false);
+  assert.equal(existsSync(root), false);
+  rmSync(parent, { recursive: true });
+});
+
+test("refuses a folder without meeting.json and writes nothing", async () => {
+  const root = mkdtempSync(join(tmpdir(), "meetings-"));
+  const { mkdirSync } = await import("node:fs");
+  mkdirSync(join(root, "ghost"));
+  writeFileSync(join(root, "ghost", "mic.webm"), "m");
+  const { fetch, calls } = server({ "mic.webm": [] });
+  await assert.rejects(transcribeMeeting(root, "ghost", { whisperUrl: "http://x/v1", fetch }), /No meeting ghost/);
+  assert.equal(calls.length, 0);
+  assert.equal(existsSync(join(root, "ghost", "transcript.json")), false);
+  rmSync(root, { recursive: true });
+});
+
+test("gives up on a speech server that does not answer and marks the meeting failed", async () => {
+  const { root, id, dir } = setup({ "mic.webm": "m" });
+  const fetch = (url, init) =>
+    new Promise((_, reject) => init.signal.addEventListener("abort", () => reject(init.signal.reason)));
+  await transcribeMeeting(root, id, { whisperUrl: "http://x/v1", fetch, timeoutMs: 50 });
+  const { recording } = json(join(dir, "meeting.json"));
+  assert.equal(recording.state, "failed");
+  assert.match(recording.error, /did not answer/);
+  rmSync(root, { recursive: true });
+});
