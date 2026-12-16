@@ -178,3 +178,28 @@ test("updating a recording keeps the folder private too", () => {
   assert.equal(statSync(root).mode & 0o777, 0o700);
   rmSync(root, { recursive: true });
 });
+
+test("an invalid id is refused before anything is created on disk", () => {
+  const parent = fresh();
+  const root = join(parent, "meetings");
+  assert.throws(() => updateRecording(root, "../escape", { state: "done" }), /Invalid meeting id/);
+  assert.throws(() => stopRequested(root, "../escape"), /Invalid meeting id/);
+  assert.throws(() => clearStop(root, "../escape"), /Invalid meeting id/);
+  assert.equal(existsSync(root), false);
+  rmSync(parent, { recursive: true });
+});
+
+test("every function that reads or writes the folder keeps it private", () => {
+  const root = fresh();
+  const { id } = createMeeting(root, SYNC, { now: new Date(), timeZone: "UTC" });
+  for (const touch of [
+    () => readRecorderState(root),
+    () => stopRequested(root, id),
+    () => clearStop(root, id),
+  ]) {
+    chmodSync(root, 0o755);
+    touch();
+    assert.equal(statSync(root).mode & 0o777, 0o700);
+  }
+  rmSync(root, { recursive: true });
+});
