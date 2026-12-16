@@ -22,12 +22,13 @@ export const HELPER_BINARY = fileURLToPath(
 const STOP_TIMEOUT_MS = 10_000;
 
 /** Why a finished recording is not usable, or "" when it is. */
-function failure({ code, signal, error, writeErrors }) {
+function failure({ code, signal, error, writeErrors, expected }) {
   const broken = Object.entries(writeErrors ?? {}).filter(([, count]) => count > 0);
   if (broken.length) {
     return `Audio could not be written: ${broken.map(([channel, count]) => `${channel} ${count} times`).join(", ")}.`;
   }
   if (error) return error;
+  if (!expected) return `The recording helper stopped unexpectedly (code ${code ?? signal}).`;
   if (code !== 0) return `The recording helper exited with code ${code ?? signal}.`;
   return "";
 }
@@ -61,16 +62,29 @@ export function startRecording({
     resolveExited = resolve;
   });
 
-  /** Settle once, from "exit" or from a spawn "error" that has no "exit". */
+  /**
+   * Settle once: on "close", which comes after stdout has delivered the last
+   * line (the final statistics), or on a spawn "error" when nothing started.
+   */
   const finish = ({ code = null, signal = null, error = lastError }) => {
     if (result) return;
-    const info = { code, signal, error, frames: stats.frames ?? {}, writeErrors: stats.writeErrors ?? {} };
+    const info = {
+      code,
+      signal,
+      error,
+      expected: stopping,
+      frames: stats.frames ?? {},
+      writeErrors: stats.writeErrors ?? {},
+    };
     const problem = failure(info);
-    result = { ...info, ok: problem === "", error: problem, expected: stopping };
+    result = { ...info, ok: problem === "", error: problem };
     for (const listener of exitListeners) listener(result);
     resolveExited(result);
   };
-  child.on("exit", (code, signal) => finish({ code, signal }));
+  child.on("close", (code, signal) => finish({ code, signal }));
+  // The helper may close its stdin before "stop" is written; a write error
+  // there must not take the app down.
+  child.stdin?.on("error", () => {});
   child.on("error", (error) => {
     lastError = lastError || error.message;
     // A process that never started emits no "exit".
@@ -111,7 +125,12 @@ export function startRecording({
     async stop() {
       stopping = true;
       if (result) return result;
-      child.stdin?.write("stop\n");
+      // If "stop" cannot be written (the helper closed its stdin), SIGTERM.
+      if (child.stdin?.writable) {
+        child.stdin.write("stop\n", (error) => error && child.kill("SIGTERM"));
+      } else {
+        child.kill("SIGTERM");
+      }
       const timer = setTimeout(() => {
         child.kill("SIGKILL");
         // Even a kill may not produce "exit" for a process that is gone.

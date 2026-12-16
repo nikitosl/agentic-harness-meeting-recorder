@@ -26,7 +26,13 @@ const stop = () => {
   say({ event: "stopped", frames: { mic: 100, system: 100 }, writeErrors: { mic: 0, system: 0 } });
   process.exit(0);
 };
-if (mode !== "ignore-stop") {
+if (mode === "close-stdin") {
+  // Closes its stdin at once and stops only on SIGTERM.
+  process.stdin.destroy();
+  try { (await import("node:fs")).closeSync(0); } catch {}
+  process.on("SIGTERM", stop);
+  setInterval(() => {}, 1000);
+} else if (mode !== "ignore-stop") {
   process.stdin.on("data", (data) => { if (String(data).includes("stop")) stop(); });
   process.on("SIGTERM", stop);
 } else {
