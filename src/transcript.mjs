@@ -75,7 +75,12 @@ export function mergeChannels(mic, call) {
  * Timed segments of an audio file from an OpenAI-compatible speech-to-text
  * server, such as whisper.cpp's whisper-server.
  */
-export async function transcribeFile(baseUrl, audio, filename, { fetch = globalThis.fetch } = {}) {
+export async function transcribeFile(
+  baseUrl,
+  audio,
+  filename,
+  { fetch = globalThis.fetch, signal } = {},
+) {
   const form = new FormData();
   form.append("file", audio, filename);
   form.append("model", "whisper-1");
@@ -83,6 +88,7 @@ export async function transcribeFile(baseUrl, audio, filename, { fetch = globalT
   const response = await fetch(`${baseUrl.replace(/\/+$/, "")}/audio/transcriptions`, {
     method: "POST",
     body: form,
+    signal,
   });
   if (!response.ok) {
     throw new Error(`Speech server answered ${response.status}: ${(await response.text()).slice(0, 200)}`);
