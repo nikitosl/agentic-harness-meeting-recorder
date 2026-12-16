@@ -121,3 +121,25 @@ test("skips an event in an unknown time zone and says so", () => {
   assert.match(warnings[0], /Russian Standard Time/);
   assert.match(warnings[0], /Bad/);
 });
+
+test("a recurring meeting in a time zone the feed does not describe gets the right time", () => {
+  const ics = feed(
+    vevent("UID:w", "SUMMARY:Weekly NY", "DTSTART;TZID=America/New_York:20261202T110000", "DTEND;TZID=America/New_York:20261202T113000", "RRULE:FREQ=WEEKLY"),
+  );
+  const [weekly] = meetingsBetween(ics, new Date("2026-12-16T00:00:00Z"), new Date("2026-12-17T00:00:00Z"));
+  assert.equal(weekly.start.toISOString(), "2026-12-16T16:00:00.000Z");
+  assert.equal(weekly.end.toISOString(), "2026-12-16T16:30:00.000Z");
+  assert.equal(weekly.occurrenceId, "w/2026-12-16T16:00:00.000Z");
+});
+
+test("a recurring meeting in an unknown time zone is skipped with a warning", () => {
+  const ics = feed(
+    vevent("UID:r", "SUMMARY:Weekly bad", "DTSTART;TZID=Russian Standard Time:20261202T110000", "DTEND;TZID=Russian Standard Time:20261202T113000", "RRULE:FREQ=WEEKLY"),
+  );
+  const warnings = [];
+  const meetings = meetingsBetween(ics, new Date("2026-12-16T00:00:00Z"), new Date("2026-12-17T00:00:00Z"), {
+    onWarning: (message) => warnings.push(message),
+  });
+  assert.deepEqual(meetings, []);
+  assert.match(warnings[0], /Russian Standard Time/);
+});

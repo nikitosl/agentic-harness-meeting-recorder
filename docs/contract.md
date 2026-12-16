@@ -64,7 +64,7 @@ human-readable `error`). `recording` is `null` when nothing is being recorded.
 An array, oldest first, of Zoom meetings starting in the next 24 hours:
 
 ```json
-[{ "occurrenceId": "uid/2026-12-16T11:00:00.000Z", "title": "Planning",
+[{ "occurrenceId": "planning-uid/2026-12-16T11:00:00.000Z", "title": "Planning",
    "start": "...", "end": "...", "zoomUrl": "https://zoom.us/j/1",
    "attendeeCount": 6, "plan": "ask" }]
 ```
@@ -78,7 +78,7 @@ An array, oldest first, of Zoom meetings starting in the next 24 hours:
 {
   "schema": 1,
   "id": "20261216-1100-1a2b3c4d",
-  "occurrenceId": "sync-1@google.com/2026-12-16T08:00:00.000Z",
+  "occurrenceId": "sync-1@google.com",
   "title": "Синк по Agentic Harness",
   "start": "2026-12-16T08:00:00.000Z",
   "end": "2026-12-16T08:45:00.000Z",
@@ -95,6 +95,11 @@ An array, oldest first, of Zoom meetings starting in the next 24 hours:
   }
 }
 ```
+
+`occurrenceId` names the calendar occurrence and does not change when the
+meeting is moved: the event's `UID` for a single meeting, or
+`UID/<original start, ISO 8601 UTC>` (the RECURRENCE-ID) for an occurrence of
+a recurring series. Treat it as opaque.
 
 `recording.state` goes `recording` → `transcribing` → `done`, or ends in
 `failed` with an `error`. Attendee `status` is the iCal PARTSTAT in lower case:
