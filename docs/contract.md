@@ -16,8 +16,8 @@ rename), so a reader never sees half a file.
   recorder-state.json    recorder only: meetings already asked about or skipped
   <id>/
     meeting.json         recorder: the calendar event and the recording state
-    mic.webm             recorder: the microphone (the user)
-    system.webm          recorder: the call audio (everyone else)
+    mic.m4a              recorder: the microphone (the user), AAC
+    system.m4a           recorder: the call audio (everyone else), AAC
     transcript.json      recorder: the merged transcript
     state.json           UI: project, analysis conversation, backlog items
     analysis.json        agent: decisions, tasks and risks
