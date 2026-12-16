@@ -68,17 +68,18 @@ function zoneOffset(instant, timeZone) {
 /**
  * The instant of an iCal time. ical.js reads a TZID the feed does not
  * describe as local time; such times are converted with the system's time
- * zone database instead. Throws for a zone name it does not know.
+ * zone database instead. Occurrences of a series lose the TZID name, so the
+ * series passes its own as `timeZone`. Throws for a zone name it does not know.
  */
-function toDate(time) {
-  if (time.zone?.tzid !== "floating" || !time.timezone) return time.toJSDate();
+function toDate(time, timeZone = time.timezone) {
+  if (time.zone?.tzid !== "floating" || !timeZone) return time.toJSDate();
   const wall = Date.UTC(time.year, time.month - 1, time.day, time.hour, time.minute, time.second);
   try {
     // Twice, so a guess on the other side of a DST change is corrected.
-    const first = wall - zoneOffset(wall, time.timezone);
-    return new Date(wall - zoneOffset(first, time.timezone));
+    const first = wall - zoneOffset(wall, timeZone);
+    return new Date(wall - zoneOffset(first, timeZone));
   } catch {
-    throw new Error(`unknown time zone "${time.timezone}"`);
+    throw new Error(`unknown time zone "${timeZone}"`);
   }
 }
 
@@ -144,12 +145,13 @@ export function meetingsBetween(icsText, from, to, { onWarning = () => {} } = {}
   }
 
   const meetings = [];
-  const keep = (event, occurrenceId, startTime, endTime) => {
+  const keep = (event, occurrenceId, startTime, endTime, timeZone) => {
     if (startTime.isDate || isCancelled(event)) return;
     try {
-      const start = toDate(startTime);
+      const start = toDate(startTime, timeZone ?? startTime.timezone);
       if (start >= from && start < to) {
-        meetings.push(toMeeting(event, occurrenceId, start, toDate(endTime)));
+        const end = toDate(endTime, timeZone ?? endTime.timezone);
+        meetings.push(toMeeting(event, occurrenceId, start, end));
       }
     } catch (error) {
       onWarning(`Skipped "${event.summary ?? event.uid}": ${error.message}`);
@@ -157,7 +159,8 @@ export function meetingsBetween(icsText, from, to, { onWarning = () => {} } = {}
   };
   const seriesId = (event, recurrenceTime) => {
     try {
-      return `${event.uid}/${toDate(recurrenceTime).toISOString()}`;
+      const zone = recurrenceTime.timezone ?? event.startDate.timezone;
+      return `${event.uid}/${toDate(recurrenceTime, zone).toISOString()}`;
     } catch {
       return `${event.uid}/${recurrenceTime.toString()}`;
     }
@@ -173,11 +176,12 @@ export function meetingsBetween(icsText, from, to, { onWarning = () => {} } = {}
     for (const exception of Object.values(event.exceptions)) {
       keep(exception, seriesId(event, exception.recurrenceId), exception.startDate, exception.endDate);
     }
+    const seriesZone = event.startDate.timezone;
     const iterator = event.iterator();
     for (let next = iterator.next(); next; next = iterator.next()) {
       let at;
       try {
-        at = toDate(next);
+        at = toDate(next, seriesZone);
       } catch (error) {
         onWarning(`Skipped "${event.summary ?? event.uid}": ${error.message}`);
         break;
@@ -185,7 +189,7 @@ export function meetingsBetween(icsText, from, to, { onWarning = () => {} } = {}
       if (at >= to) break;
       const details = event.getOccurrenceDetails(next);
       if (details.item !== event) continue;
-      keep(event, seriesId(event, next), details.startDate, details.endDate);
+      keep(event, seriesId(event, next), details.startDate, details.endDate, seriesZone);
     }
   }
   for (const orphan of orphans) {
