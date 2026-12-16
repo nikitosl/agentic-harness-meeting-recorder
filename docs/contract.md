@@ -1,0 +1,162 @@
+# Data contract
+
+The recorder and the Agentic Harness UI share nothing but files under
+`~/.agentic-harness/meetings/`. The recorder runs inside the Agentic Harness
+macOS app; the UI reads and writes these files through the Agent Server. Every
+JSON file is written atomically (a temporary file in the same folder, then a
+rename), so a reader never sees half a file.
+
+## Layout
+
+```text
+~/.agentic-harness/meetings/
+  settings.json          UI → recorder: mode and calendar address
+  status.json            recorder → UI: calendar and recording status
+  upcoming.json          recorder → UI: Zoom meetings of the next 24 hours
+  recorder-state.json    recorder only: meetings already asked about or skipped
+  <id>/
+    meeting.json         recorder: the calendar event and the recording state
+    mic.webm             recorder: the microphone (the user)
+    system.webm          recorder: the call audio (everyone else)
+    transcript.json      recorder: the merged transcript
+    state.json           UI: project, analysis conversation, backlog items
+    analysis.json        agent: decisions, tasks and risks
+    stop                 UI: an empty file asking the recorder to stop
+```
+
+The folder is private: the recorder creates `~/.agentic-harness/meetings/`
+with mode 0700 and tightens it if it is looser, so no other user of the Mac
+can read anything in it, `settings.json` with the secret calendar address
+included. The UI must not loosen it. Writers should still create
+`settings.json` with mode 0600 (the recorder also tightens the file when it
+reads it).
+
+`<id>` is `YYYYMMDD-HHMM-<8 hex digits>`, local start time plus a hash of the
+calendar occurrence, so it always matches `/^[\w-]+$/`.
+
+## settings.json
+
+```json
+{ "mode": "ask", "calendarUrl": "https://calendar.google.com/calendar/ical/.../basic.ics" }
+```
+
+- `mode`: `ask` (notify and ask), `auto` (record without asking) or `off`.
+  Missing or unknown means `ask`.
+- `calendarUrl`: the calendar's secret iCal address. It is a credential:
+  neither side prints it, logs it or shows it back, and the UI only shows
+  whether it is set. See the folder permissions above.
+
+## status.json
+
+```json
+{
+  "updatedAt": "2026-12-16T08:12:00.000Z",
+  "calendar": { "state": "ok", "checkedAt": "2026-12-16T08:10:00.000Z", "error": null },
+  "recording": { "meetingId": "20261216-1100-1a2b3c4d", "startedAt": "2026-12-16T08:00:30.000Z" }
+}
+```
+
+`calendar.state` is `ok`, `missing` (no address set) or `error` (with a
+human-readable `error`). `recording` is `null` when nothing is being recorded.
+
+## upcoming.json
+
+An array, oldest first, of Zoom meetings starting in the next 24 hours:
+
+```json
+[{ "occurrenceId": "planning-uid/2026-12-16T11:00:00.000Z", "title": "Planning",
+   "start": "...", "end": "...", "zoomUrl": "https://zoom.us/j/1",
+   "attendeeCount": 6, "plan": "ask" }]
+```
+
+`plan` is what the recorder will do at the start: `ask`, `record` or `skip`
+(offers are off, or the user skipped this meeting).
+
+## <id>/meeting.json
+
+```json
+{
+  "schema": 1,
+  "id": "20261216-1100-1a2b3c4d",
+  "occurrenceId": "sync-1@google.com",
+  "title": "Синк по Agentic Harness",
+  "start": "2026-12-16T08:00:00.000Z",
+  "end": "2026-12-16T08:45:00.000Z",
+  "zoomUrl": "https://us02web.zoom.us/j/1234567890?pwd=abc",
+  "location": "https://us02web.zoom.us/j/1234567890?pwd=abc",
+  "description": "Повестка:\n1. Запись встреч",
+  "organizer": { "name": "Nikita A", "email": "nikita@example.com" },
+  "attendees": [{ "name": "Olga S", "email": "olga@example.com", "status": "needs-action" }],
+  "recording": {
+    "state": "recording",
+    "startedAt": "2026-12-16T08:00:30.000Z",
+    "stoppedAt": null,
+    "error": null
+  }
+}
+```
+
+`occurrenceId` names the calendar occurrence and does not change when the
+meeting is moved: the event's `UID` for a single meeting, or
+`UID/<original start, ISO 8601 UTC>` (the RECURRENCE-ID) for an occurrence of
+a recurring series. Treat it as opaque.
+
+`recording.state` goes `recording` → `transcribing` → `done`, or ends in
+`failed` with an `error`. Attendee `status` is the iCal PARTSTAT in lower case:
+`accepted`, `declined`, `tentative` or `needs-action`.
+
+## <id>/transcript.json
+
+```json
+[{ "start": 12.0, "end": 15.5, "speaker": "them", "text": "Начнём?" },
+ { "start": 31.0, "end": 40.0, "speaker": "me", "text": "Хочу всё в харнесе." }]
+```
+
+Times are seconds from the start of the recording. `speaker` is `me` (the
+microphone) or `them` (the call audio).
+
+## <id>/state.json
+
+Written by the UI only; the recorder never touches it. Every field is
+optional; a missing or unreadable file means `{}`.
+
+```json
+{
+  "project": "/Users/me/code/agentic-harness",
+  "analysisConversationId": "4f1c...",
+  "backlog": [{ "text": "Import meetings", "project": "/Users/me/code/agentic-harness", "itemId": "b6a1..." }]
+}
+```
+
+- `project` (string): the working directory of the project the meeting
+  belongs to. An empty string means the user chose no project; a missing
+  field means none was chosen and the UI may guess one from the title.
+- `analysisConversationId` (string): the agent conversation analysing it.
+- `backlog` (array): backlog items made from the meeting. `text` is the
+  analysis task or transcript quote the item came from, `project` the
+  working directory whose `.agent/backlog.json` holds it, `itemId` its id.
+
+## <id>/analysis.json
+
+Written by the analysing agent; the recorder never touches it. Its presence
+means the analysis is done.
+
+```json
+{
+  "summary": "Agreed to record meetings locally.",
+  "decisions": [{ "text": "Record locally", "at": 252 }],
+  "tasks": [{ "text": "Import meetings", "owner": "Nikita", "due": "Friday", "at": 1335 }],
+  "risks": [{ "text": "Consent outside Zoom" }]
+}
+```
+
+- `summary` (string, required): three to five sentences.
+- `decisions`, `tasks`, `risks` (arrays, required, may be empty) of points
+  with `text` (string, required) and `at` (number, optional: seconds from the
+  start of the recording). Tasks may also have `owner` and `due` (strings).
+  Readers ignore points without `text` and fields of the wrong type.
+
+## <id>/stop
+
+The UI creates this empty file to stop the recording of that meeting. The
+recorder stops, deletes the file and moves the meeting to `transcribing`.

@@ -1,0 +1,145 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { meetingsBetween, zoomLink } from "../src/calendar.mjs";
+
+const ICS = readFileSync(new URL("./fixtures/google.ics", import.meta.url), "utf8");
+const DAY = [new Date("2026-12-16T00:00:00+03:00"), new Date("2026-12-17T00:00:00+03:00")];
+
+test("zoomLink finds a Zoom meeting link in any of the texts", () => {
+  assert.equal(zoomLink("Join: https://us02web.zoom.us/j/123?pwd=a b"), "https://us02web.zoom.us/j/123?pwd=a");
+  assert.equal(zoomLink(undefined, "https://zoom.us/my/room-1."), "https://zoom.us/my/room-1");
+  assert.equal(zoomLink("https://meet.google.com/abc"), null);
+  assert.equal(zoomLink("https://evilzoom.us/j/1"), null);
+});
+
+test("lists the day's timed meetings in order, without cancelled or all-day ones", () => {
+  const titles = meetingsBetween(ICS, ...DAY).map((m) => m.title);
+  assert.deepEqual(titles, ["Синк по Agentic Harness", "Дейли команды (перенос)", "Обед"]);
+});
+
+test("reads title, time in the event's time zone, Zoom link, organizer and attendees", () => {
+  const [sync] = meetingsBetween(ICS, ...DAY);
+  assert.equal(sync.start.toISOString(), "2026-12-16T08:00:00.000Z");
+  assert.equal(sync.end.toISOString(), "2026-12-16T08:45:00.000Z");
+  assert.equal(sync.zoomUrl, "https://us02web.zoom.us/j/1234567890?pwd=abc");
+  assert.deepEqual(sync.organizer, { name: "Nikita A", email: "nikita@example.com" });
+  assert.deepEqual(sync.attendees, [
+    { name: "Nikita A", email: "nikita@example.com", status: "accepted" },
+    { name: "Olga S", email: "olga@example.com", status: "needs-action" },
+    { name: "", email: "ivan@example.com", status: "accepted" },
+  ]);
+});
+
+test("turns Google's HTML description into plain text", () => {
+  const [sync] = meetingsBetween(ICS, ...DAY);
+  assert.equal(
+    sync.description,
+    "Повестка:\n1. Запись встреч\n2. Календарь & Zoom\n\nJoin Zoom Meeting\nhttps://us02web.zoom.us/j/1234567890?pwd=abc",
+  );
+});
+
+test("expands a recurring meeting, applies moves and skips excluded dates", () => {
+  const week = meetingsBetween(ICS, new Date("2026-12-14T00:00:00+03:00"), new Date("2026-12-21T00:00:00+03:00"))
+    .filter((m) => m.uid === "daily-1@google.com");
+  assert.deepEqual(
+    week.map((m) => [m.title, m.start.toISOString()]),
+    [
+      ["Дейли команды", "2026-12-14T07:00:00.000Z"],
+      ["Дейли команды (перенос)", "2026-12-16T09:30:00.000Z"],
+    ],
+  );
+});
+
+test("gives every occurrence of a series its own stable id", () => {
+  const week = meetingsBetween(ICS, new Date("2026-12-14T00:00:00+03:00"), new Date("2026-12-21T00:00:00+03:00"));
+  const ids = week.map((m) => m.occurrenceId);
+  assert.equal(new Set(ids).size, ids.length);
+  const again = meetingsBetween(ICS, new Date("2026-12-14T00:00:00+03:00"), new Date("2026-12-21T00:00:00+03:00"));
+  assert.deepEqual(again.map((m) => m.occurrenceId), ids);
+});
+
+test("refuses a page that is not a calendar feed", () => {
+  assert.throws(() => meetingsBetween("<html>Sign in</html>", ...DAY), /did not return an iCalendar feed/);
+});
+
+const feed = (...events) =>
+  ["BEGIN:VCALENDAR", "VERSION:2.0", ...events.flat(), "END:VCALENDAR"].join("\r\n");
+const vevent = (...lines) => ["BEGIN:VEVENT", "DTSTAMP:20261201T000000Z", ...lines, "END:VEVENT"];
+
+test("includes an occurrence moved into the window from a later date", () => {
+  const ics = feed(
+    vevent("UID:s", "SUMMARY:Daily", "DTSTART:20261215T100000Z", "DTEND:20261215T103000Z", "RRULE:FREQ=DAILY;COUNT=6", "LOCATION:https://zoom.us/j/1"),
+    vevent("UID:s", "SUMMARY:Daily moved", "RECURRENCE-ID:20261220T100000Z", "DTSTART:20261216T120000Z", "DTEND:20261216T123000Z"),
+  );
+  const day = meetingsBetween(ics, new Date("2026-12-16T00:00:00Z"), new Date("2026-12-17T00:00:00Z"));
+  assert.deepEqual(day.map((m) => [m.title, m.start.toISOString()]), [
+    ["Daily", "2026-12-16T10:00:00.000Z"],
+    ["Daily moved", "2026-12-16T12:00:00.000Z"],
+  ]);
+  const later = meetingsBetween(ics, new Date("2026-12-20T00:00:00Z"), new Date("2026-12-21T00:00:00Z"));
+  assert.deepEqual(later, []);
+});
+
+test("keeps an occurrence's id when it is moved again", () => {
+  const moved = (start) =>
+    feed(
+      vevent("UID:s", "SUMMARY:Daily", "DTSTART:20261215T100000Z", "DTEND:20261215T103000Z", "RRULE:FREQ=DAILY;COUNT=3"),
+      vevent("UID:s", "SUMMARY:Daily", "RECURRENCE-ID:20261216T100000Z", `DTSTART:${start}`, "DTEND:20261216T170000Z"),
+    );
+  const range = [new Date("2026-12-16T00:00:00Z"), new Date("2026-12-17T00:00:00Z")];
+  const [first] = meetingsBetween(moved("20261216T120000Z"), ...range);
+  const [second] = meetingsBetween(moved("20261216T130000Z"), ...range);
+  assert.equal(first.occurrenceId, "s/2026-12-16T10:00:00.000Z");
+  assert.equal(second.occurrenceId, first.occurrenceId);
+});
+
+test("a single meeting keeps its id when its time changes", () => {
+  const single = (start) => feed(vevent("UID:one", "SUMMARY:One", `DTSTART:${start}`, "DTEND:20261216T170000Z"));
+  const range = [new Date("2026-12-16T00:00:00Z"), new Date("2026-12-17T00:00:00Z")];
+  assert.equal(meetingsBetween(single("20261216T120000Z"), ...range)[0].occurrenceId, "one");
+  assert.equal(meetingsBetween(single("20261216T130000Z"), ...range)[0].occurrenceId, "one");
+});
+
+test("converts a time zone the feed does not describe instead of reading it as local time", () => {
+  const ics = feed(vevent("UID:ny", "SUMMARY:NY", "DTSTART;TZID=America/New_York:20261216T110000", "DTEND;TZID=America/New_York:20261216T120000"));
+  const [ny] = meetingsBetween(ics, new Date("2026-12-16T00:00:00Z"), new Date("2026-12-17T00:00:00Z"));
+  assert.equal(ny.start.toISOString(), "2026-12-16T16:00:00.000Z");
+  assert.equal(ny.end.toISOString(), "2026-12-16T17:00:00.000Z");
+});
+
+test("skips an event in an unknown time zone and says so", () => {
+  const ics = feed(
+    vevent("UID:bad", "SUMMARY:Bad", "DTSTART;TZID=Russian Standard Time:20261216T110000", "DTEND;TZID=Russian Standard Time:20261216T120000"),
+    vevent("UID:ok", "SUMMARY:Ok", "DTSTART:20261216T110000Z", "DTEND:20261216T120000Z"),
+  );
+  const warnings = [];
+  const meetings = meetingsBetween(ics, new Date("2026-12-16T00:00:00Z"), new Date("2026-12-17T00:00:00Z"), {
+    onWarning: (message) => warnings.push(message),
+  });
+  assert.deepEqual(meetings.map((m) => m.title), ["Ok"]);
+  assert.match(warnings[0], /Russian Standard Time/);
+  assert.match(warnings[0], /Bad/);
+});
+
+test("a recurring meeting in a time zone the feed does not describe gets the right time", () => {
+  const ics = feed(
+    vevent("UID:w", "SUMMARY:Weekly NY", "DTSTART;TZID=America/New_York:20261202T110000", "DTEND;TZID=America/New_York:20261202T113000", "RRULE:FREQ=WEEKLY"),
+  );
+  const [weekly] = meetingsBetween(ics, new Date("2026-12-16T00:00:00Z"), new Date("2026-12-17T00:00:00Z"));
+  assert.equal(weekly.start.toISOString(), "2026-12-16T16:00:00.000Z");
+  assert.equal(weekly.end.toISOString(), "2026-12-16T16:30:00.000Z");
+  assert.equal(weekly.occurrenceId, "w/2026-12-16T16:00:00.000Z");
+});
+
+test("a recurring meeting in an unknown time zone is skipped with a warning", () => {
+  const ics = feed(
+    vevent("UID:r", "SUMMARY:Weekly bad", "DTSTART;TZID=Russian Standard Time:20261202T110000", "DTEND;TZID=Russian Standard Time:20261202T113000", "RRULE:FREQ=WEEKLY"),
+  );
+  const warnings = [];
+  const meetings = meetingsBetween(ics, new Date("2026-12-16T00:00:00Z"), new Date("2026-12-17T00:00:00Z"), {
+    onWarning: (message) => warnings.push(message),
+  });
+  assert.deepEqual(meetings, []);
+  assert.match(warnings[0], /Russian Standard Time/);
+});
