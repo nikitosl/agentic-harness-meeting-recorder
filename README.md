@@ -22,6 +22,18 @@ which loads it from a sibling checkout.
 Audio and transcripts stay in `~/.agentic-harness/meetings/`. The files the
 recorder and the UI share are described in [docs/contract.md](docs/contract.md).
 
+## Recording helper
+
+Audio is recorded by a small native helper, `native/meeting-recorder-helper.swift`
+(macOS 14.4 or newer): the call audio through a Core Audio process tap and the
+microphone through AVAudioEngine, each into its own AAC file (`system.m4a`,
+`mic.m4a`, about 30 MB per hour). Build it with `npm run build:helper`; the
+Swift compiler comes with the Xcode Command Line Tools.
+
+macOS asks the app that starts the helper — the Agentic Harness macOS app —
+for the microphone and for "System Audio Recording Only" the first time.
+Without them the files contain silence.
+
 ## Development
 
 ```bash
