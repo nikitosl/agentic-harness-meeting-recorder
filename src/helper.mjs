@@ -53,6 +53,9 @@ export function startRecording({
     { env, stdio: ["pipe", "pipe", "pipe"] },
   );
   let stopping = false;
+  // Whether the helper was asked to stop when it actually exited; the result
+  // itself waits for "close", which can come after a later stop().
+  let stoppingAtExit = null;
   let lastError = "";
   let stats = {};
   let result = null;
@@ -72,7 +75,7 @@ export function startRecording({
       code,
       signal,
       error,
-      expected: stopping,
+      expected: stoppingAtExit ?? stopping,
       frames: stats.frames ?? {},
       writeErrors: stats.writeErrors ?? {},
     };
@@ -81,6 +84,9 @@ export function startRecording({
     for (const listener of exitListeners) listener(result);
     resolveExited(result);
   };
+  child.on("exit", () => {
+    stoppingAtExit = stopping;
+  });
   child.on("close", (code, signal) => finish({ code, signal }));
   // The helper may close its stdin before "stop" is written; a write error
   // there must not take the app down.
