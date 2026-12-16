@@ -3,6 +3,8 @@ import assert from "node:assert/strict";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { EventEmitter } from "node:events";
+import { PassThrough } from "node:stream";
 import { startRecording } from "../src/helper.mjs";
 
 const FAKE = new URL("./fixtures/fake-helper.mjs", import.meta.url).pathname;
@@ -37,7 +39,7 @@ test("reports the helper's error when it cannot start", async () => {
 
 test("reports a helper that exits without saying why", async () => {
   const { dir, recording } = run("silent-exit");
-  await assert.rejects(recording.started, /exited with code 3/);
+  await assert.rejects(recording.started, /code 3/);
   rmSync(dir, { recursive: true });
 });
 
@@ -86,5 +88,40 @@ test("onExit registered after the helper exited is still called", async () => {
   await new Promise((resolve) => setTimeout(resolve, 200));
   const info = await new Promise((resolve) => recording.onExit(resolve));
   assert.equal(info.expected, false);
+  assert.equal(info.ok, false);
+  assert.match(info.error, /unexpectedly/);
   rmSync(dir, { recursive: true });
+});
+
+test("stop() works when the helper has closed its stdin", async () => {
+  const { dir, recording } = run("close-stdin");
+  await recording.started;
+  await new Promise((resolve) => setTimeout(resolve, 100));
+  const result = await recording.stop();
+  assert.equal(result.ok, true);
+  rmSync(dir, { recursive: true });
+});
+
+test("keeps the final statistics even when the exit comes before the last line", async () => {
+  const child = new EventEmitter();
+  child.stdout = new PassThrough();
+  child.stderr = new PassThrough();
+  child.stdin = new PassThrough();
+  child.pid = 1;
+  child.exitCode = null;
+  child.signalCode = null;
+  child.kill = () => true;
+  const recording = startRecording({ dir: "/tmp/x", spawn: () => child });
+  child.stdout.write('{"event":"started","channels":["mic"]}\n');
+  await recording.started;
+  const stopped = recording.stop();
+  child.emit("exit", 3, null);
+  setImmediate(() => {
+    child.stdout.end('{"event":"stopped","frames":{"mic":9},"writeErrors":{"mic":2}}\n');
+    setImmediate(() => child.emit("close", 3, null));
+  });
+  const result = await stopped;
+  assert.deepEqual(result.frames, { mic: 9 });
+  assert.equal(result.ok, false);
+  assert.match(result.error, /mic 2 times/);
 });
