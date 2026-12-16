@@ -125,3 +125,24 @@ test("keeps the final statistics even when the exit comes before the last line",
   assert.equal(result.ok, false);
   assert.match(result.error, /mic 2 times/);
 });
+
+test("an exit before stop() stays unexpected even if stop() comes before close", async () => {
+  const child = new EventEmitter();
+  child.stdout = new PassThrough();
+  child.stderr = new PassThrough();
+  child.stdin = new PassThrough();
+  child.pid = 1;
+  child.exitCode = null;
+  child.signalCode = null;
+  child.kill = () => true;
+  const recording = startRecording({ dir: "/tmp/x", spawn: () => child });
+  child.stdout.write('{"event":"started","channels":["mic"]}\n');
+  await recording.started;
+  child.emit("exit", 0, null);
+  const stopped = recording.stop();
+  child.stdout.end();
+  setImmediate(() => child.emit("close", 0, null));
+  const result = await stopped;
+  assert.equal(result.expected, false);
+  assert.equal(result.ok, false);
+});
