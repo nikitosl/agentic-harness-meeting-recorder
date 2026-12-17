@@ -135,12 +135,13 @@ test("the tray menu without a recording says so", () => {
 
 /** A stand-in for the parts of Electron the recorder uses. */
 function fakeElectron({ openExternal = async () => {} } = {}) {
-  const calls = { opened: [], menus: 0, destroyed: false, afterDestroy: 0 };
+  const calls = { opened: [], menus: 0, destroyed: false, afterDestroy: 0, menu: [] };
   class Tray {
     setToolTip() {}
-    setContextMenu() {
+    setContextMenu(menu) {
       if (calls.destroyed) calls.afterDestroy += 1;
       calls.menus += 1;
+      calls.menu = menu;
     }
     setTitle() {
       if (calls.destroyed) calls.afterDestroy += 1;
@@ -307,5 +308,33 @@ test("a meeting that cannot be recovered does not stop the loop", async () => {
   process.off("unhandledRejection", onUnhandled);
   chmodSync(dir, 0o700);
   assert.deepEqual(unhandled, []);
+  rmSync(root, { recursive: true });
+});
+
+test("a failed stop from the menu is logged and quitting still removes the menu bar item", async () => {
+  const root = recorderRoot("auto");
+  const { electron, calls } = fakeElectron();
+  const unhandled = [];
+  const onUnhandled = (error) => unhandled.push(error.message);
+  process.on("unhandledRejection", onUnhandled);
+  const app = startMeetingRecorder({
+    electron, root, timeZone: "UTC",
+    fetchCalendar: async () => calendarNow(),
+    startRecording: () => ({
+      started: Promise.resolve({ channels: ["mic"] }),
+      onExit: () => {},
+      stop: async () => {
+        throw new Error("helper stop failed");
+      },
+    }),
+    transcribe: async () => {},
+  });
+  await until(() => calls.menu.some((item) => item.label === "Stop recording"), "the Stop item");
+  calls.menu.find((item) => item.label === "Stop recording").click();
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  await app.stop().catch(() => {});
+  process.off("unhandledRejection", onUnhandled);
+  assert.deepEqual(unhandled, []);
+  assert.equal(calls.destroyed, true);
   rmSync(root, { recursive: true });
 });
