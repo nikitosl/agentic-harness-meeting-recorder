@@ -67,7 +67,7 @@ An array, oldest first, of Zoom meetings starting in the next 24 hours:
 
 ```json
 [{ "occurrenceId": "planning-uid/2026-12-16T11:00:00.000Z", "uid": "planning-uid",
-   "recurring": true, "title": "Planning", "start": "...", "end": "...",
+   "uids": ["planning-uid"], "recurring": true, "title": "Planning", "start": "...", "end": "...",
    "zoomUrl": "https://zoom.us/j/1", "description": "Agenda",
    "organizer": { "name": "Ivan", "email": "i@example.com" },
    "attendees": [{ "name": "Olga", "email": "o@example.com", "status": "accepted" }],
@@ -75,7 +75,9 @@ An array, oldest first, of Zoom meetings starting in the next 24 hours:
 ```
 
 `uid` is the calendar UID; it is the same for every meeting of a series, and
-`recurring` says the meeting is one of a series. `rule` is the user's choice
+`recurring` says the meeting is one of a series. Google can keep one meeting
+as several series with different UIDs; the plan lists it once, and `uids`
+holds the UIDs of all its copies, `uid` first. `rule` is the user's choice
 for the series from `meeting-rules.json`, or `null`. `plan` is what the
 recorder will do at the start: `ask`, `record`, `skip` (not offered, or
 already asked about) or `hidden` (the user removed it from the list).
@@ -93,7 +95,11 @@ Keys are calendar UIDs, so a choice covers every future meeting of a series.
 (neither ask nor record) or `hidden` (as `skip`, and listed apart in the UI;
 `title` lets the UI list hidden meetings that are not coming up). A meeting
 without an entry follows `mode` in `settings.json`. Entries with another mode
-are ignored. The UI replaces the file whole, like `settings.json`.
+are ignored. The UI replaces the file whole, like `settings.json`, and saves a
+choice for every UID in the meeting's `uids`, so it still holds when one copy
+leaves the calendar; the recorder applies a choice saved for any of them. If
+the file cannot be read, the recorder keeps the rules it last read; with none
+read yet it asks instead of recording automatically.
 
 ## refresh
 

@@ -124,9 +124,29 @@ export function createRecorder({
    * else the mode for new meetings. "skip" and "hidden" mean "off".
    */
   const modeFor = (rules, mode) => (m) => {
-    const rule = rules.get(m.uid);
+    const rule = ruleFor(rules, m);
     if (rule === "skip" || rule === "hidden") return "off";
-    return rule ?? mode;
+    if (rule) return rule;
+    // The choices cannot be read and none were before: never record unasked.
+    if (rules === null && mode === "auto") return "ask";
+    return mode;
+  };
+
+  /** A meeting's choice: saved for any copy of it (see calendar.mjs), kept copy first. */
+  const ruleFor = (rules, m) => {
+    for (const uid of m.uids ?? [m.uid]) {
+      const rule = rules?.get(uid);
+      if (rule) return rule;
+    }
+    return undefined;
+  };
+
+  /** The rules file, or the last one read whole if it is broken now. */
+  let lastRules = null;
+  const currentRules = () => {
+    const rules = readRules(root);
+    if (rules) lastRules = rules;
+    return rules ?? lastRules;
   };
 
   function writePlan(now, mode, rules) {
@@ -136,11 +156,12 @@ export function createRecorder({
       meetings
         .filter((m) => m.zoomUrl && m.start >= now && m.start < +now + UPCOMING_MS)
         .map((m) => {
-          const rule = rules.get(m.uid) ?? null;
+          const rule = ruleFor(rules, m) ?? null;
           const effective = modeOf(m);
           return {
             occurrenceId: m.occurrenceId,
             uid: m.uid,
+            uids: m.uids ?? [m.uid],
             recurring: m.occurrenceId !== m.uid,
             title: m.title,
             start: m.start.toISOString(),
@@ -222,7 +243,7 @@ export function createRecorder({
     const settings = readSettings(root);
     if (current || stopping || settings.calendarUrl !== calendarUrl) return null;
     const now = meetings.find((m) => m.occurrenceId === meeting.occurrenceId);
-    if (!now || modeFor(readRules(root), settings.mode)(now) === "off") return null;
+    if (!now || modeFor(currentRules(), settings.mode)(now) === "off") return null;
     const open =
       now?.zoomUrl &&
       latest >= now.start - OFFER_LEAD_MS &&
@@ -275,7 +296,7 @@ export function createRecorder({
       if (current) await checkRecording(now);
       const settings = fresh();
       if (!settings) return;
-      const rules = readRules(root);
+      const rules = currentRules();
       for (const action of dueActions({
         meetings,
         now,

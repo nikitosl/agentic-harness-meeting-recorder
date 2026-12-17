@@ -601,3 +601,44 @@ test("a late answer does not record a meeting set not to record meanwhile", asyn
   assert.deepEqual(meetingDirs(), []);
   rmSync(root, { recursive: true });
 });
+
+test("a rule saved for any copy of a duplicated meeting applies to the meeting", async () => {
+  const copy = (uid) =>
+    event(uid, "20261216T110000Z", "20261216T114500Z", "https://zoom.us/j/1").map((line) =>
+      line.replace(`SUMMARY:${uid}`, "SUMMARY:Standup"));
+  const { root, log, recorder, meetingDirs } = setup({ mode: "auto", ics: calendar(copy("a"), copy("b")) });
+  // The copy the recorder keeps is "a"; the rule was saved for "b".
+  rules(root, { b: { mode: "hidden", title: "Standup" } });
+  await recorder.tick(at("10:00"));
+  const [planned] = json(join(root, "upcoming.json"));
+  assert.equal(planned.uid, "a");
+  assert.deepEqual(planned.uids, ["a", "b"], "the page saves a choice for every copy");
+  assert.equal(planned.rule, "hidden");
+  assert.equal(planned.plan, "hidden");
+  await recorder.tick(at("11:00"));
+  await recorder.idle();
+  assert.deepEqual(meetingDirs(), []);
+  assert.equal(log.filter(([e]) => e === "ask").length, 0);
+  rmSync(root, { recursive: true });
+});
+
+test("a broken rules file keeps the last rules read instead of lifting them", async () => {
+  const { root, recorder, meetingDirs } = setup({ mode: "auto" });
+  rules(root, { sync: { mode: "skip", title: "Sync" } });
+  await recorder.tick(at("10:58"));
+  writeFileSync(join(root, "meeting-rules.json"), "{ broken");
+  await recorder.tick(at("11:00"));
+  await recorder.idle();
+  assert.deepEqual(meetingDirs(), []);
+  rmSync(root, { recursive: true });
+});
+
+test("a broken rules file at the start asks instead of recording automatically", async () => {
+  const { root, log, recorder, meetingDirs } = setup({ mode: "auto", answer: "skip" });
+  writeFileSync(join(root, "meeting-rules.json"), "{ broken");
+  await recorder.tick(at("11:00"));
+  await recorder.idle();
+  assert.deepEqual(meetingDirs(), []);
+  assert.equal(log.filter(([e]) => e === "ask").length, 1);
+  rmSync(root, { recursive: true });
+});

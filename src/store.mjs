@@ -175,12 +175,21 @@ export const RULE_MODES = ["ask", "auto", "skip", "hidden"];
 /**
  * The Meetings page's choices per meeting, keyed by the calendar UID (one
  * UID covers a whole series): `{ [uid]: { mode, title } }` in
- * meeting-rules.json. Entries with an unknown mode are ignored.
+ * meeting-rules.json. Entries with an unknown mode are ignored; a file that
+ * cannot be read gives null.
  */
 export function readRules(root) {
-  const raw = readJson(join(root, "meeting-rules.json"), {});
+  const path = join(root, "meeting-rules.json");
+  if (!existsSync(path)) return new Map();
+  let raw;
+  try {
+    raw = JSON.parse(readFileSync(path, "utf8"));
+  } catch {
+    // Unreadable: the caller decides; lifting every choice would not be safe.
+    return null;
+  }
   const rules = new Map();
-  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return rules;
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
   for (const [uid, rule] of Object.entries(raw)) {
     if (rule && RULE_MODES.includes(rule.mode)) rules.set(uid, rule.mode);
   }
