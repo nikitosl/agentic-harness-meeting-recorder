@@ -159,7 +159,12 @@ function fakeElectron({ openExternal = async () => {} } = {}) {
       Menu: { buildFromTemplate: (template) => template },
       Notification: FakeNotification,
       Tray,
-      nativeImage: { createFromNamedImage: () => ({}) },
+      nativeImage: {
+        createFromPath: (path) => {
+          calls.icon = path;
+          return { setTemplateImage: (value) => { calls.template = value; } };
+        },
+      },
       shell: {
         openExternal: (url) => {
           calls.opened.push(url);
@@ -380,4 +385,24 @@ test("Stop never throws into Electron, even when the meetings folder cannot be w
 test("waits long enough for a large calendar", () => {
   // A Google calendar with years of history is about 20 MB and takes ~30 s.
   assert.ok(FETCH_TIMEOUT_MS >= 120_000);
+});
+
+test("the menu bar item uses a small template icon that follows the menu bar's colors", async () => {
+  const root = recorderRoot("off");
+  const { electron, calls } = fakeElectron();
+  const app = startMeetingRecorder({
+    electron, root, timeZone: "UTC",
+    fetchCalendar: async () => calendarNow(),
+    startRecording: fakeRecording([]),
+    transcribe: async () => {},
+  });
+  await app.stop();
+  assert.match(calls.icon, /trayTemplate\.png$/);
+  assert.equal(existsSync(calls.icon), true);
+  assert.equal(existsSync(calls.icon.replace(".png", "@2x.png")), true);
+  assert.equal(calls.template, true);
+  const { execFileSync } = await import("node:child_process");
+  const size = execFileSync("/usr/bin/sips", ["-g", "pixelHeight", calls.icon], { encoding: "utf8" });
+  assert.match(size, /pixelHeight: 16/);
+  rmSync(root, { recursive: true });
 });
