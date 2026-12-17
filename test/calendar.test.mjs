@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { meetingsBetween, zoomLink } from "../src/calendar.mjs";
+import { meetingsBetween, withoutDistantEvents, zoomLink } from "../src/calendar.mjs";
 
 const ICS = readFileSync(new URL("./fixtures/google.ics", import.meta.url), "utf8");
 const DAY = [new Date("2026-12-16T00:00:00+03:00"), new Date("2026-12-17T00:00:00+03:00")];
@@ -142,4 +142,113 @@ test("a recurring meeting in an unknown time zone is skipped with a warning", ()
   });
   assert.deepEqual(meetings, []);
   assert.match(warnings[0], /Russian Standard Time/);
+});
+
+const uids = (ics) => [...ics.matchAll(/^UID:(.*)$/gm)].map((m) => m[1].trim());
+const WINDOW = [new Date("2026-12-16T00:00:00Z"), new Date("2026-12-17T00:00:00Z")];
+
+test("drops one-off events far from the window before parsing, keeps the rest", () => {
+  const ics = feed(
+    ["BEGIN:VTIMEZONE", "TZID:Europe/Moscow", "BEGIN:STANDARD", "DTSTART:19700101T000000", "TZOFFSETFROM:+0300", "TZOFFSETTO:+0300", "END:STANDARD", "END:VTIMEZONE"],
+    vevent("UID:old", "DTSTART:20190301T100000Z", "DTEND:20190301T110000Z"),
+    vevent("UID:today", "DTSTART;TZID=Europe/Moscow:20261216T110000", "DTEND;TZID=Europe/Moscow:20261216T120000"),
+    vevent("UID:next-year", "DTSTART:20271216T100000Z", "DTEND:20271216T110000Z"),
+    vevent("UID:series", "DTSTART:20200106T090000Z", "DTEND:20200106T093000Z", "RRULE:FREQ=WEEKLY"),
+  );
+  const kept = withoutDistantEvents(ics, ...WINDOW);
+  assert.deepEqual(uids(kept), ["today", "series"]);
+  assert.match(kept, /BEGIN:VTIMEZONE/);
+});
+
+test("drops a series that ended before the window, keeps one still running", () => {
+  const ics = feed(
+    vevent("UID:ended", "DTSTART:20200106T090000Z", "DTEND:20200106T093000Z", "RRULE:FREQ=WEEKLY;UNTIL=20210101T000000Z"),
+    vevent("UID:running", "DTSTART:20200106T090000Z", "DTEND:20200106T093000Z", "RRULE:FREQ=WEEKLY;UNTIL=20301231T000000Z"),
+  );
+  assert.deepEqual(uids(withoutDistantEvents(ics, ...WINDOW)), ["running"]);
+});
+
+test("keeps a moved occurrence whose new or original date is in the window", () => {
+  const ics = feed(
+    vevent("UID:s", "DTSTART:20261201T100000Z", "DTEND:20261201T103000Z", "RRULE:FREQ=DAILY"),
+    vevent("UID:s", "RECURRENCE-ID:20261220T100000Z", "DTSTART:20261216T120000Z", "DTEND:20261216T123000Z", "SUMMARY:moved in"),
+    vevent("UID:s", "RECURRENCE-ID:20261216T100000Z", "DTSTART:20261230T120000Z", "DTEND:20261230T123000Z", "SUMMARY:moved out"),
+    vevent("UID:s", "RECURRENCE-ID:20261205T100000Z", "DTSTART:20261205T120000Z", "DTEND:20261205T123000Z", "SUMMARY:past"),
+  );
+  const kept = withoutDistantEvents(ics, ...WINDOW);
+  assert.match(kept, /moved in/);
+  assert.match(kept, /moved out/);
+  assert.doesNotMatch(kept, /SUMMARY:past/);
+  const titles = meetingsBetween(ics, ...WINDOW).map((m) => `${m.title} ${m.start.toISOString()}`);
+  assert.deepEqual(meetingsBetween(kept, ...WINDOW).map((m) => `${m.title} ${m.start.toISOString()}`), titles);
+});
+
+test("reads a start time folded onto the next line", () => {
+  const ics = feed(vevent("UID:folded", "DTSTART;TZID=Europe/Mos", " cow:20190301T100000", "DTEND:20190301T110000Z"));
+  assert.deepEqual(uids(withoutDistantEvents(ics, ...WINDOW)), []);
+});
+
+test("a feed with years of past meetings is read quickly", () => {
+  const past = Array.from({ length: 30000 }, (_, i) =>
+    vevent(`UID:past-${i}`, `DTSTART:2019${String((i % 12) + 1).padStart(2, "0")}10T100000Z`, "DTEND:20190110T110000Z", `DESCRIPTION:${"x".repeat(400)}`),
+  );
+  const ics = feed(...past, vevent("UID:now", "SUMMARY:Now", "DTSTART:20261216T100000Z", "DTEND:20261216T110000Z", "LOCATION:https://zoom.us/j/1"));
+  const started = Date.now();
+  const meetings = meetingsBetween(ics, ...WINDOW);
+  assert.deepEqual(meetings.map((m) => m.title), ["Now"]);
+  assert.ok(Date.now() - started < 3000, `took ${Date.now() - started} ms`);
+});
+
+test("reads property names in any case, as RFC 5545 allows", () => {
+  const ics = feed(
+    ["BEGIN:VEVENT", "uid:lower-today", "dtstamp:20261201T000000Z", "summary:Today", "dtstart:20261216T100000Z", "dtend:20261216T110000Z", "END:VEVENT"],
+    ["begin:vevent", "uid:lower-series", "dtstamp:20261201T000000Z", "summary:Daily", "dtstart:20200101T090000Z", "dtend:20200101T093000Z", "rrule:FREQ=DAILY", "end:vevent"],
+  );
+  assert.deepEqual(meetingsBetween(ics, ...WINDOW).map((m) => m.title).sort(), ["Daily", "Today"]);
+});
+
+test("drops a series whose last repeat (COUNT) was long before the window, keeps one still repeating", () => {
+  const ics = feed(
+    vevent("UID:counted-out", "DTSTART:20200106T090000Z", "DTEND:20200106T093000Z", "RRULE:FREQ=WEEKLY;COUNT=10"),
+    vevent("UID:counted-in", "DTSTART:20261201T090000Z", "DTEND:20261201T093000Z", "RRULE:FREQ=DAILY;COUNT=30"),
+    vevent("UID:yearly", "DTSTART:20101216T090000Z", "DTEND:20101216T093000Z", "RRULE:FREQ=YEARLY;COUNT=20"),
+  );
+  assert.deepEqual(uids(withoutDistantEvents(ics, ...WINDOW)), ["counted-in", "yearly"]);
+});
+
+test("a feed with thousands of finished series is read quickly", () => {
+  const past = Array.from({ length: 30000 }, (_, i) =>
+    vevent(`UID:done-${i}`, "DTSTART:20190110T100000Z", "DTEND:20190110T110000Z", "RRULE:FREQ=DAILY;COUNT=1", `DESCRIPTION:${"x".repeat(400)}`),
+  );
+  const ics = feed(...past, vevent("UID:now", "SUMMARY:Now", "DTSTART:20261216T100000Z", "DTEND:20261216T110000Z"));
+  const started = Date.now();
+  assert.deepEqual(meetingsBetween(ics, ...WINDOW).map((m) => m.title), ["Now"]);
+  assert.ok(Date.now() - started < 3000, `took ${Date.now() - started} ms`);
+});
+
+test("a feed cut off in the middle is filtered in linear time", () => {
+  const cut = `BEGIN:VCALENDAR\r\n${"BEGIN:VEVENT\r\nUID:x\r\nDTSTART:20190110T100000Z\r\n".repeat(60000)}`;
+  const started = Date.now();
+  withoutDistantEvents(cut, ...WINDOW);
+  assert.ok(Date.now() - started < 1000, `took ${Date.now() - started} ms`);
+});
+
+test("the same meeting kept as several series in the feed is listed once", () => {
+  const copy = (uid) =>
+    vevent(`UID:${uid}`, "SUMMARY:Standup", "DTSTART:20261013T070000Z", "DTEND:20261013T071500Z", "RRULE:FREQ=WEEKLY;BYDAY=TU,WE,TH,FR", "LOCATION:https://zoom.us/j/7");
+  const ics = feed(copy("a"), copy("b"), copy("c"), vevent("UID:other", "SUMMARY:Standup", "DTSTART:20261216T070000Z", "DTEND:20261216T071500Z", "LOCATION:https://zoom.us/j/8"));
+  const meetings = meetingsBetween(ics, ...WINDOW);
+  assert.deepEqual(meetings.map((m) => m.zoomUrl), ["https://zoom.us/j/7", "https://zoom.us/j/8"]);
+  const reversed = feed(copy("c"), copy("b"), copy("a"));
+  assert.equal(meetingsBetween(reversed, ...WINDOW)[0].occurrenceId, meetings[0].occurrenceId);
+});
+
+test("keeps a COUNT series whose BY rules can spread repeats over years", () => {
+  const ics = feed(
+    vevent("UID:january", "SUMMARY:January", "DTSTART:20250116T100000Z", "DTEND:20250116T110000Z", "RRULE:FREQ=MONTHLY;COUNT=2;BYMONTH=1"),
+    vevent("UID:weekday", "DTSTART:20250117T100000Z", "DTEND:20250117T110000Z", "RRULE:FREQ=WEEKLY;WKST=MO;COUNT=1;BYDAY=FR"),
+  );
+  const window = [new Date("2026-01-16T00:00:00Z"), new Date("2026-01-17T00:00:00Z")];
+  assert.deepEqual(uids(withoutDistantEvents(ics, ...window)), ["january"]);
+  assert.deepEqual(meetingsBetween(ics, ...window).map((m) => m.title), ["January"]);
 });

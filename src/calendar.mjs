@@ -105,6 +105,79 @@ const isCancelled = (event) =>
   String(event.component.getFirstPropertyValue("status") ?? "").toUpperCase() ===
   "CANCELLED";
 
+const DAY_MS = 86_400_000;
+const yyyymmdd = (date) => date.toISOString().slice(0, 10).replaceAll("-", "");
+
+/** The date (YYYYMMDD) of a date-time property in an unfolded event, or "". */
+function dayOf(event, name) {
+  return event.match(new RegExp(String.raw`^${name}(?:;[^:\r\n]*)?:(\d{8})`, "im"))?.[1] ?? "";
+}
+
+/** Days between repeats at most, per FREQ, for rules without BY* parts. */
+const MAX_GAP_DAYS = { SECONDLY: 1, MINUTELY: 1, HOURLY: 1, DAILY: 2, WEEKLY: 14, MONTHLY: 62, YEARLY: 4 * 366 };
+
+/** Whether a series certainly ended before `first` (YYYYMMDD). */
+function endedBefore(event, first) {
+  const rule = event.match(/^RRULE[;:]([^\r\n]*)/im)?.[1].toUpperCase() ?? "";
+  if (/^RDATE[;:]/im.test(event)) return false;
+  const until = rule.match(/UNTIL=(\d{8})/)?.[1];
+  if (until) return until < first;
+  const count = Number(rule.match(/COUNT=(\d+)/)?.[1]);
+  const freq = rule.match(/FREQ=([A-Z]+)/)?.[1];
+  // BY* rules can spread repeats far apart (BYMONTH=1 repeats yearly); only
+  // plain rules, and weekly ones on plain weekdays, are bounded.
+  const by = [...rule.matchAll(/(BY[A-Z]+)=([^;]*)/g)];
+  const plain = by.every(([, name, value]) => freq === "WEEKLY" && name === "BYDAY" && /^(?:MO|TU|WE|TH|FR|SA|SU)(?:,(?:MO|TU|WE|TH|FR|SA|SU))*$/.test(value));
+  const gap = plain ? MAX_GAP_DAYS[freq] : undefined;
+  const start = dayOf(event, "DTSTART");
+  if (!count || !gap || !start) return false;
+  const interval = Number(rule.match(/INTERVAL=(\d+)/)?.[1]) || 1;
+  const from = Date.UTC(+start.slice(0, 4), +start.slice(4, 6) - 1, +start.slice(6, 8));
+  return yyyymmdd(new Date(from + count * interval * gap * DAY_MS)) < first;
+}
+
+const BEGIN_EVENT = /^BEGIN:VEVENT[ \t]*\r?$/gim;
+const END_EVENT = /^END:VEVENT[ \t]*\r?$/gim;
+
+/**
+ * The feed without events that cannot start in [from, to): one-off events
+ * and moved occurrences dated far from it, and series that certainly ended
+ * before it. A Google calendar with years of history is tens of megabytes,
+ * which ical.js cannot parse whole; what is left is small. Dates are
+ * compared as written, with two days to spare for time zones; property
+ * names in any case. One pass over the text: a feed cut off inside an event
+ * keeps its tail for ical.js to reject.
+ */
+export function withoutDistantEvents(icsText, from, to) {
+  const first = yyyymmdd(new Date(+from - 2 * DAY_MS));
+  const last = yyyymmdd(new Date(+to + 2 * DAY_MS));
+  const near = (day) => day !== "" && day >= first && day <= last;
+  const keep = (block) => {
+    const event = block.replace(/\r?\n[ \t]/g, "");
+    if (/^(?:RRULE|RDATE)[;:]/im.test(event)) return !endedBefore(event, first);
+    // A moved occurrence matters where it moved to and where it was.
+    return near(dayOf(event, "DTSTART")) || near(dayOf(event, "RECURRENCE-ID"));
+  };
+  const parts = [];
+  let position = 0;
+  for (;;) {
+    BEGIN_EVENT.lastIndex = position;
+    const begin = BEGIN_EVENT.exec(icsText);
+    if (!begin) break;
+    END_EVENT.lastIndex = begin.index;
+    const end = END_EVENT.exec(icsText);
+    if (!end) break;
+    let stop = end.index + end[0].length;
+    if (icsText[stop] === "\n") stop += 1;
+    parts.push(icsText.slice(position, begin.index));
+    const block = icsText.slice(begin.index, stop);
+    if (keep(block)) parts.push(block);
+    position = stop;
+  }
+  parts.push(icsText.slice(position));
+  return parts.join("");
+}
+
 function parse(icsText) {
   let root;
   try {
@@ -129,7 +202,7 @@ function parse(icsText) {
  * as ones in an unknown time zone, are skipped and reported to `onWarning`.
  */
 export function meetingsBetween(icsText, from, to, { onWarning = () => {} } = {}) {
-  const root = parse(icsText);
+  const root = parse(withoutDistantEvents(icsText, from, to));
   const masters = new Map();
   const orphans = [];
   const exceptions = [];
@@ -195,5 +268,16 @@ export function meetingsBetween(icsText, from, to, { onWarning = () => {} } = {}
   for (const orphan of orphans) {
     keep(orphan, seriesId(orphan, orphan.recurrenceId), orphan.startDate, orphan.endDate);
   }
-  return meetings.sort((a, b) => a.start - b.start);
+  // Google keeps copies of a meeting as separate series (each with its own
+  // UID) after it is moved or split; one meeting is listed once, as the copy
+  // with the smallest id, so the choice does not depend on the feed's order.
+  const seen = new Set();
+  return meetings
+    .sort((a, b) => a.start - b.start || (a.occurrenceId < b.occurrenceId ? -1 : 1))
+    .filter((m) => {
+      const key = `${+m.start}\n${m.title}\n${m.zoomUrl ?? ""}`;
+      if (seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    });
 }
