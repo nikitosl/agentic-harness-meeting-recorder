@@ -51,6 +51,8 @@ export function createRecorder({
   let calendar = { state: "missing", checkedAt: null, error: null };
   let fetchedAt = 0;
   let fetchedUrl = "";
+  /** Counts calendar reads, so a slow answer to an older one is dropped. */
+  let generation = 0;
   let current = null;
   /** A recording being stopped; no other starts until it has. */
   let stopping = null;
@@ -89,6 +91,7 @@ export function createRecorder({
     if (!calendarUrl) {
       meetings = [];
       fetchedUrl = "";
+      generation += 1;
       calendar = { state: "missing", checkedAt: now.toISOString(), error: null };
       return;
     }
@@ -96,11 +99,14 @@ export function createRecorder({
     const sameCalendar = calendarUrl === fetchedUrl;
     fetchedAt = +now;
     fetchedUrl = calendarUrl;
+    const mine = ++generation;
     try {
       const ics = await fetchCalendar(calendarUrl);
+      if (mine !== generation) return;
       meetings = meetingsBetween(ics, new Date(now - 3600_000), new Date(+now + UPCOMING_MS));
       calendar = { state: "ok", checkedAt: now.toISOString(), error: null };
     } catch (error) {
+      if (mine !== generation) return;
       // A passing failure keeps the meetings already read; a new address that
       // fails must not leave the old calendar's meetings in charge.
       if (!sameCalendar) meetings = [];

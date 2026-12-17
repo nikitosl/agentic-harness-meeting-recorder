@@ -411,3 +411,21 @@ test("a late answer does not record a meeting moved to later", async () => {
   assert.deepEqual(meetingDirs(), []);
   rmSync(root, { recursive: true });
 });
+
+test("a slow answer from the old calendar does not replace the new one", async () => {
+  const slow = deferred();
+  const { root, recorder, setSettings } = setup({
+    ics: (url) =>
+      url.includes("new")
+        ? calendar(event("new", "20261216T120000Z", "20261216T123000Z", "https://zoom.us/j/new"))
+        : slow.promise,
+  });
+  const first = recorder.tick(at("10:00"));
+  setSettings({ mode: "ask", calendarUrl: "https://cal/new.ics" });
+  await recorder.tick(at("10:01"));
+  slow.resolve(calendar(event("old", "20261216T120000Z", "20261216T123000Z", "https://zoom.us/j/old")));
+  await first;
+  await recorder.tick(at("10:02"));
+  assert.deepEqual(json(join(root, "upcoming.json")).map((m) => m.title), ["new"]);
+  rmSync(root, { recursive: true });
+});
