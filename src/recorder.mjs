@@ -8,7 +8,7 @@
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { meetingsBetween } from "./calendar.mjs";
-import { dueActions } from "./scheduler.mjs";
+import { OFFER_GRACE_MS, OFFER_LEAD_MS, dueActions } from "./scheduler.mjs";
 import {
   clearStop,
   createMeeting,
@@ -52,6 +52,8 @@ export function createRecorder({
   let fetchedAt = 0;
   let fetchedUrl = "";
   let current = null;
+  /** A recording being stopped; no other starts until it has. */
+  let stopping = null;
   /** The clock of the latest tick, for answers that arrive between ticks. */
   let latest = new Date(0);
   const pending = new Set();
@@ -125,7 +127,7 @@ export function createRecorder({
 
   /** Start recording; true when the helper started and nobody stopped it meanwhile. */
   async function begin(meeting, now) {
-    if (current) return false;
+    if (current || stopping) return false;
     const { id, dir } = createMeeting(root, meeting, { now, timeZone });
     const recording = startRecording({ dir });
     const entry = { id, meeting, recording, startedAt: now, zoomSeen: false, quiet: 0 };
@@ -150,48 +152,62 @@ export function createRecorder({
     return ok && current === entry;
   }
 
-  async function finish(now) {
-    if (!current) return;
+  function finish(now) {
+    if (!current) return stopping ?? Promise.resolve();
     const { id, recording, ready } = current;
     current = null;
     clearStop(root, id);
     publish(now);
-    if (!(await ready)) return;
-    const result = await recording.stop();
-    if (!result.ok) {
-      updateRecording(root, id, { state: "failed", stoppedAt: now.toISOString(), error: result.error });
-      return;
-    }
-    updateRecording(root, id, { state: "transcribing", stoppedAt: now.toISOString() });
-    track(transcribe(root, id));
+    stopping = (async () => {
+      if (!(await ready)) return;
+      const result = await recording.stop();
+      if (!result.ok) {
+        updateRecording(root, id, { state: "failed", stoppedAt: now.toISOString(), error: result.error });
+        return;
+      }
+      updateRecording(root, id, { state: "transcribing", stoppedAt: now.toISOString() });
+      track(transcribe(root, id));
+    })().finally(() => {
+      stopping = null;
+    });
+    return stopping;
   }
 
-  /** Whether a late "record" answer still applies to what is on disk now. */
+  /**
+   * The meeting a late "record" answer still applies to, as the calendar has
+   * it now, or null: recording was turned off, the calendar changed, the
+   * meeting was removed or moved out of its offer window, or another
+   * recording runs.
+   */
   function stillWanted(meeting, calendarUrl) {
     const settings = readSettings(root);
-    return (
-      !current &&
-      settings.mode !== "off" &&
-      settings.calendarUrl === calendarUrl &&
-      meetings.some((m) => m.occurrenceId === meeting.occurrenceId) &&
-      latest < meeting.end
-    );
+    if (current || stopping || settings.mode === "off" || settings.calendarUrl !== calendarUrl) return null;
+    const now = meetings.find((m) => m.occurrenceId === meeting.occurrenceId);
+    const open =
+      now?.zoomUrl &&
+      latest >= now.start - OFFER_LEAD_MS &&
+      latest < Math.min(+now.end, +now.start + OFFER_GRACE_MS);
+    return open ? now : null;
   }
 
   async function checkRecording(now) {
-    if (stopRequested(root, current.id)) return finish(now);
-    if (await zoomActive()) {
-      current.zoomSeen = true;
-      current.quiet = 0;
+    const entry = current;
+    if (stopRequested(root, entry.id)) return finish(now);
+    const active = await zoomActive();
+    // The recording may have been stopped while Zoom was being checked.
+    if (current !== entry) return undefined;
+    if (active) {
+      entry.zoomSeen = true;
+      entry.quiet = 0;
       return undefined;
     }
-    if (current.zoomSeen) {
-      current.quiet += 1;
-      if (current.quiet >= ZOOM_QUIET_CHECKS) return finish(now);
+    if (entry.zoomSeen) {
+      entry.quiet += 1;
+      if (entry.quiet >= ZOOM_QUIET_CHECKS) return finish(now);
       return undefined;
     }
     // A call that never showed up in Zoom: stop at the scheduled end.
-    if (now > current.meeting.end) return finish(now);
+    if (now > entry.meeting.end) return finish(now);
     return undefined;
   }
 
@@ -207,7 +223,7 @@ export function createRecorder({
         now,
         mode: settings.mode,
         handled: new Set(handled.keys()),
-        recording: Boolean(current),
+        recording: Boolean(current || stopping),
       })) {
         const { meeting } = action;
         handle(meeting, now);
@@ -217,9 +233,10 @@ export function createRecorder({
           // The question may wait for the user; the loop goes on meanwhile.
           track(
             Promise.resolve(ask(meeting)).then(async (answer) => {
-              if (answer !== "record" || !stillWanted(meeting, settings.calendarUrl)) return;
-              openUrl(meeting.zoomUrl);
-              await begin(meeting, new Date(Math.max(+latest, Date.now())));
+              const wanted = answer === "record" && stillWanted(meeting, settings.calendarUrl);
+              if (!wanted) return;
+              openUrl(wanted.zoomUrl);
+              await begin(wanted, new Date(Math.max(+latest, Date.now())));
             }),
           );
         }

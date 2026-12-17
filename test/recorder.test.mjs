@@ -22,6 +22,7 @@ function setup({
   ics = ICS("20261216T110000Z", "20261216T114500Z"),
   answer = "record",
   started = () => Promise.resolve({ channels: ["mic", "system"] }),
+  zoomActive,
 } = {}) {
   const root = mkdtempSync(join(tmpdir(), "meetings-"));
   writeFileSync(join(root, "settings.json"), JSON.stringify({ mode, calendarUrl: "https://cal/secret.ics" }));
@@ -43,7 +44,7 @@ function setup({
     },
     notifyRecording: (meeting) => log.push(["recording", meeting.title]),
     openUrl: (url) => log.push(["open", url]),
-    zoomActive: async () => zoom,
+    zoomActive: zoomActive ?? (async () => zoom),
     startRecording: ({ dir }) => {
       log.push(["start", dir]);
       const recording = {
@@ -330,5 +331,83 @@ test("reads the calendar at once when its address is removed and put back", asyn
   await recorder.tick(at("09:02"));
   assert.equal(json(join(root, "status.json")).calendar.state, "ok");
   assert.equal(log.filter(([e]) => e === "fetch").length, 2);
+  rmSync(root, { recursive: true });
+});
+
+const event = (uid, start, end, url) => [
+  "BEGIN:VEVENT", `UID:${uid}`, "DTSTAMP:20261201T000000Z", `SUMMARY:${uid}`,
+  `DTSTART:${start}`, `DTEND:${end}`, `LOCATION:${url}`, "END:VEVENT",
+];
+const calendar = (...events) =>
+  ["BEGIN:VCALENDAR", "VERSION:2.0", ...events.flat(), "END:VCALENDAR"].join("\r\n");
+
+test("a stop during the Zoom check does not break the round", async () => {
+  let zoomCheck = null;
+  const { root, recorder } = setup({
+    mode: "auto",
+    zoomActive: () => new Promise((resolve) => { zoomCheck = resolve; }),
+  });
+  await recorder.tick(at("11:00"));
+  await recorder.idle();
+  const round = recorder.tick(at("11:01"));
+  await new Promise((resolve) => setImmediate(resolve));
+  await recorder.stop(at("11:01"));
+  zoomCheck(true);
+  await round;
+  await recorder.idle();
+  assert.equal(recorder.recording, null);
+  rmSync(root, { recursive: true });
+});
+
+test("no second recording starts while the first is still stopping", async () => {
+  const start = deferred();
+  let starts = 0;
+  const { root, log, recorder } = setup({
+    mode: "auto",
+    ics: calendar(
+      event("a", "20261216T110000Z", "20261216T114500Z", "https://zoom.us/j/1"),
+      event("b", "20261216T110200Z", "20261216T113000Z", "https://zoom.us/j/2"),
+    ),
+    started: () => (starts++ === 0 ? start.promise : Promise.resolve({ channels: ["mic"] })),
+  });
+  await recorder.tick(at("11:00"));
+  const stopping = recorder.stop(at("11:01"));
+  await recorder.tick(at("11:02"));
+  assert.equal(log.filter(([e]) => e === "start").length, 1, "b waits until a has stopped");
+  start.resolve({ channels: ["mic", "system"] });
+  await stopping;
+  await recorder.idle();
+  await recorder.tick(at("11:03"));
+  await recorder.idle();
+  assert.equal(log.filter(([e]) => e === "start").length, 2);
+  rmSync(root, { recursive: true });
+});
+
+test("a late answer records the meeting as the calendar has it now", async () => {
+  const reply = deferred();
+  let ics = calendar(event("sync", "20261216T110000Z", "20261216T114500Z", "https://zoom.us/j/old"));
+  const { root, log, recorder, meetingDirs } = setup({ ics: () => ics, answer: () => reply.promise });
+  await recorder.tick(at("11:00"));
+  ics = calendar(event("sync", "20261216T110500Z", "20261216T115000Z", "https://zoom.us/j/new"));
+  await recorder.tick(at("11:06"));
+  reply.resolve("record");
+  await recorder.idle();
+  assert.deepEqual(log.find(([e]) => e === "open"), ["open", "https://zoom.us/j/new"]);
+  const [id] = meetingDirs();
+  assert.equal(json(join(root, id, "meeting.json")).start, "2026-12-16T11:05:00.000Z");
+  rmSync(root, { recursive: true });
+});
+
+test("a late answer does not record a meeting moved to later", async () => {
+  const reply = deferred();
+  let ics = calendar(event("sync", "20261216T110000Z", "20261216T114500Z", "https://zoom.us/j/1"));
+  const { root, log, recorder, meetingDirs } = setup({ ics: () => ics, answer: () => reply.promise });
+  await recorder.tick(at("11:00"));
+  ics = calendar(event("sync", "20261216T150000Z", "20261216T154500Z", "https://zoom.us/j/1"));
+  await recorder.tick(at("11:06"));
+  reply.resolve("record");
+  await recorder.idle();
+  assert.equal(log.filter(([e]) => e === "open").length, 0);
+  assert.deepEqual(meetingDirs(), []);
   rmSync(root, { recursive: true });
 });
