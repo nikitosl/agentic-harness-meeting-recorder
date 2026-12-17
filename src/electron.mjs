@@ -90,6 +90,12 @@ export function withdraw(notification) {
   questions.get(notification)?.();
 }
 
+/** "Zoom · " or "Google Meet · " by the meeting's link; "" without one. */
+function service(meeting) {
+  if (meeting.zoomUrl) return "Zoom · ";
+  return meeting.meetingUrl ? "Google Meet · " : "";
+}
+
 /**
  * Ask with a native notification; resolves "record" or "skip". The
  * notification stays in `keep` while it is open: Electron drops a
@@ -103,7 +109,7 @@ export function askWithNotification(
     const people = meeting.attendees?.length ? ` · ${t.people(meeting.attendees.length)}` : "";
     const notification = new Notification({
       title: t.askTitle(meeting.title),
-      body: `Zoom · ${time(meeting.start, timeZone)}–${time(meeting.end, timeZone)}${people}`,
+      body: `${service(meeting)}${time(meeting.start, timeZone)}–${time(meeting.end, timeZone)}${people}`,
       actions: [{ type: "button", text: t.record }],
       closeButtonText: t.skip,
       timeoutType: "never",
