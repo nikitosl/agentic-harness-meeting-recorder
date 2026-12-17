@@ -12,7 +12,7 @@ rename), so a reader never sees half a file.
 ~/.agentic-harness/meetings/
   settings.json          UI → recorder: mode and calendar address
   status.json            recorder → UI: calendar and recording status
-  upcoming.json          recorder → UI: Zoom meetings of the next 24 hours
+  upcoming.json          recorder → UI: calendar events of the next 24 hours
   meeting-rules.json     UI → recorder: the user's choice per meeting series
   refresh                UI: an empty file asking to read the calendar now
   recorder-state.json    recorder only: meetings already asked about or skipped
@@ -63,18 +63,21 @@ human-readable `error`). `recording` is `null` when nothing is being recorded.
 
 ## upcoming.json
 
-An array, oldest first, of Zoom meetings starting in the next 24 hours:
+An array, oldest first, of the timed, not cancelled calendar events starting
+in the next 24 hours, with or without a meeting link:
 
 ```json
 [{ "occurrenceId": "planning-uid/2026-12-16T11:00:00.000Z", "uid": "planning-uid",
    "uids": ["planning-uid"], "recurring": true, "title": "Planning", "start": "...", "end": "...",
-   "zoomUrl": "https://zoom.us/j/1", "description": "Agenda",
+   "zoomUrl": "https://zoom.us/j/1", "meetingUrl": "https://zoom.us/j/1",
+   "description": "Agenda",
    "organizer": { "name": "Ivan", "email": "i@example.com" },
    "attendees": [{ "name": "Olga", "email": "o@example.com", "status": "accepted" }],
    "attendeeCount": 6, "rule": null, "plan": "ask" }]
 ```
 
-`uid` is the calendar UID; it is the same for every meeting of a series, and
+`meetingUrl` is the event's Zoom link, else its Google Meet link, or `null`;
+`zoomUrl` is the Zoom link only. `uid` is the calendar UID; it is the same for every meeting of a series, and
 `recurring` says the meeting is one of a series. Google can keep one meeting
 as several series with different UIDs; the plan lists it once, and `uids`
 holds the UIDs of all its copies, `uid` first. `rule` is the user's choice
@@ -118,6 +121,7 @@ reads the calendar and deletes the file.
   "start": "2026-12-16T08:00:00.000Z",
   "end": "2026-12-16T08:45:00.000Z",
   "zoomUrl": "https://us02web.zoom.us/j/1234567890?pwd=abc",
+  "meetingUrl": "https://us02web.zoom.us/j/1234567890?pwd=abc",
   "location": "https://us02web.zoom.us/j/1234567890?pwd=abc",
   "description": "Повестка:\n1. Запись встреч",
   "organizer": { "name": "Nikita A", "email": "nikita@example.com" },
@@ -134,7 +138,10 @@ reads the calendar and deletes the file.
 `occurrenceId` names the calendar occurrence and does not change when the
 meeting is moved: the event's `UID` for a single meeting, or
 `UID/<original start, ISO 8601 UTC>` (the RECURRENCE-ID) for an occurrence of
-a recurring series. Treat it as opaque.
+a recurring series. Treat it as opaque. A recording started with "Record now"
+has no calendar event: its `occurrenceId` is `manual-<start, ISO 8601 UTC>`,
+its title is the start time ("Meeting 14:05"), and `end`, `zoomUrl` and
+`meetingUrl` are `null`.
 
 `recording.state` goes `recording` → `transcribing` → `done`, or ends in
 `failed` with an `error`. Attendee `status` is the iCal PARTSTAT in lower case:

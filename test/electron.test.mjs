@@ -42,6 +42,18 @@ class FakeNotification extends EventEmitter {
   }
 }
 
+test("the question names Google Meet for a Meet call and no service for an event without a link", () => {
+  const t = strings("ru");
+  const ask = (meeting) => {
+    askWithNotification(meeting, { Notification: FakeNotification, t, timeZone: "Europe/Moscow" });
+    const shown = FakeNotification.last;
+    shown.close();
+    return shown.options.body;
+  };
+  assert.match(ask({ ...MEETING, zoomUrl: null, meetingUrl: "https://meet.google.com/abc-defg-hij" }), /^Google Meet · 11:00–11:45/);
+  assert.match(ask({ ...MEETING, zoomUrl: null, meetingUrl: null }), /^11:00–11:45 · 3 участника$/);
+});
+
 test("speaks Russian on a Russian system and English otherwise", () => {
   assert.equal(strings("ru-RU").record, "Записать");
   assert.equal(strings("en-US").record, "Record");
@@ -130,9 +142,15 @@ test("the tray menu shows the recording, a Stop item and the next meeting", () =
   assert.equal(menu[0].enabled, false);
 });
 
-test("the tray menu without a recording says so", () => {
+test("the tray menu without a recording says so and offers to record now", () => {
   const menu = trayMenu({ recording: null, next: null }, { now: new Date(), t: strings("ru"), timeZone: "UTC" });
-  assert.deepEqual(menu.map((item) => item.label ?? item.type), ["Запись не идёт", "separator", "Открыть встречи"]);
+  assert.deepEqual(menu.map((item) => item.label ?? item.type), [
+    "Запись не идёт",
+    "Записать сейчас",
+    "separator",
+    "Открыть встречи",
+  ]);
+  assert.equal(menu[1].action, "recordNow");
 });
 
 /** A stand-in for the parts of Electron the recorder uses. */
@@ -403,7 +421,7 @@ test("the menu bar item uses a small template icon that follows the menu bar's c
   assert.equal(calls.template, true);
   const { execFileSync } = await import("node:child_process");
   const size = execFileSync("/usr/bin/sips", ["-g", "pixelHeight", calls.icon], { encoding: "utf8" });
-  assert.match(size, /pixelHeight: 16/);
+  assert.match(size, /pixelHeight: 11/);
   rmSync(root, { recursive: true });
 });
 
@@ -421,6 +439,26 @@ test("a refresh request from the Meetings page reads the calendar at once", asyn
   await new Promise((resolve) => setTimeout(resolve, 50));
   writeFileSync(join(root, "refresh"), "");
   await until(() => fetches === 2, "a read right after the request");
+  await app.stop();
+  rmSync(root, { recursive: true });
+});
+
+test("Record now in the menu starts a recording titled by its time and says so", async () => {
+  FakeNotification.all = [];
+  const root = recorderRoot("off");
+  const { electron, calls } = fakeElectron();
+  const log = [];
+  const app = startMeetingRecorder({
+    electron, root, timeZone: "UTC",
+    fetchCalendar: async () => calendarNow(),
+    startRecording: fakeRecording(log),
+    transcribe: async () => {},
+  });
+  await until(() => calls.menu.some((item) => item.label === "Record now"), "the Record now item");
+  calls.menu.find((item) => item.label === "Record now").click();
+  await until(() => log.includes("start"), "the recording to start");
+  await until(() => FakeNotification.all.length === 1, "the Recording notification");
+  assert.match(FakeNotification.all[0].options.title, /Meeting \d\d:\d\d/);
   await app.stop();
   rmSync(root, { recursive: true });
 });
