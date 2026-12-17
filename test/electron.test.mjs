@@ -7,6 +7,7 @@ import { join } from "node:path";
 import {
   askWithNotification,
   checkZoom,
+  FETCH_TIMEOUT_MS,
   fetchCalendarText,
   startMeetingRecorder,
   strings,
@@ -374,4 +375,9 @@ test("Stop never throws into Electron, even when the meetings folder cannot be w
   }
   await app.stop().catch(() => {});
   rmSync(root, { recursive: true });
+});
+
+test("waits long enough for a large calendar", () => {
+  // A Google calendar with years of history is about 20 MB and takes ~30 s.
+  assert.ok(FETCH_TIMEOUT_MS >= 120_000);
 });
