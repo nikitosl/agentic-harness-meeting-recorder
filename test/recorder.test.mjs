@@ -23,6 +23,7 @@ function setup({
   answer = "record",
   started = () => Promise.resolve({ channels: ["mic", "system"] }),
   zoomActive,
+  stopGate = () => undefined,
 } = {}) {
   const root = mkdtempSync(join(tmpdir(), "meetings-"));
   writeFileSync(join(root, "settings.json"), JSON.stringify({ mode, calendarUrl: "https://cal/secret.ics" }));
@@ -51,6 +52,7 @@ function setup({
         started: started(),
         onExit: (listener) => { helperExit = listener; },
         stop: async () => {
+          await stopGate();
           log.push(["stop"]);
           writeFileSync(join(dir, "mic.m4a"), "m");
           return { ok: true, error: "", frames: { mic: 10 } };
@@ -474,5 +476,30 @@ test("a calendar address changed during a slow read is not acted on with the old
   await round;
   await recorder.idle();
   assert.equal(log.filter(([e]) => e === "start").length, 0);
+  rmSync(root, { recursive: true });
+});
+
+test("settings changed while a recording stops apply before the next one starts", async () => {
+  const gate = deferred();
+  let gated = false;
+  const { root, log, recorder, setSettings } = setup({
+    mode: "auto",
+    ics: calendar(
+      event("a", "20261216T103000Z", "20261216T110000Z", "https://zoom.us/j/1"),
+      event("b", "20261216T110100Z", "20261216T113000Z", "https://zoom.us/j/2"),
+    ),
+    stopGate: () => (gated ? gate.promise : undefined),
+  });
+  await recorder.tick(at("10:30"));
+  await recorder.idle();
+  gated = true;
+  const round = recorder.tick(at("11:01"));
+  await new Promise((resolve) => setImmediate(resolve));
+  setSettings({ mode: "off", calendarUrl: "https://cal/secret.ics" });
+  gate.resolve();
+  await round;
+  await recorder.idle();
+  assert.equal(log.filter(([e]) => e === "stop").length, 1);
+  assert.equal(log.filter(([e]) => e === "start").length, 1, "b is not recorded");
   rmSync(root, { recursive: true });
 });
