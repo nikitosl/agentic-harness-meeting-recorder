@@ -53,6 +53,8 @@ export function createRecorder({
   let fetchedUrl = "";
   /** Counts calendar reads, so a slow answer to an older one is dropped. */
   let generation = 0;
+  /** Counts rounds, so a round overtaken by a newer one stops. */
+  let rounds = 0;
   let current = null;
   /** A recording being stopped; no other starts until it has. */
   let stopping = null;
@@ -221,8 +223,15 @@ export function createRecorder({
     /** One step of the loop; the app calls it every half minute or so. */
     async tick(now = new Date()) {
       latest = now;
+      const round = ++rounds;
+      const read = readSettings(root);
+      await refreshCalendar(now, read);
+      // A newer round has started while the calendar was read: it acts.
+      if (round !== rounds) return;
+      // Read again: the settings may have changed during a slow read. A new
+      // calendar address is read by the next round, before anything is done.
       const settings = readSettings(root);
-      await refreshCalendar(now, settings);
+      if (settings.calendarUrl !== read.calendarUrl) return;
       if (current) await checkRecording(now);
       for (const action of dueActions({
         meetings,
