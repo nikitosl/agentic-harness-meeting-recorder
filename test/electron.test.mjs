@@ -42,6 +42,18 @@ class FakeNotification extends EventEmitter {
   }
 }
 
+test("the question names Google Meet for a Meet call and no service for an event without a link", () => {
+  const t = strings("ru");
+  const ask = (meeting) => {
+    askWithNotification(meeting, { Notification: FakeNotification, t, timeZone: "Europe/Moscow" });
+    const shown = FakeNotification.last;
+    shown.close();
+    return shown.options.body;
+  };
+  assert.match(ask({ ...MEETING, zoomUrl: null, meetingUrl: "https://meet.google.com/abc-defg-hij" }), /^Google Meet · 11:00–11:45/);
+  assert.match(ask({ ...MEETING, zoomUrl: null, meetingUrl: null }), /^11:00–11:45 · 3 участника$/);
+});
+
 test("speaks Russian on a Russian system and English otherwise", () => {
   assert.equal(strings("ru-RU").record, "Записать");
   assert.equal(strings("en-US").record, "Record");

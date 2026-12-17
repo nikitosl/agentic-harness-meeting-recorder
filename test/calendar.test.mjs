@@ -272,3 +272,21 @@ test("an event without any meeting link is still listed", () => {
   assert.equal(meeting.title, "Lunch");
   assert.equal(meeting.meetingUrl, null);
 });
+
+test("different Google Meet calls at the same time and with the same title stay apart", () => {
+  const call = (uid, link) =>
+    vevent(`UID:${uid}`, "SUMMARY:1:1", "DTSTART:20261216T100000Z", "DTEND:20261216T103000Z", `X-GOOGLE-CONFERENCE:${link}`);
+  const ics = feed(call("a", "https://meet.google.com/aaa-aaaa-aaa"), call("b", "https://meet.google.com/bbb-bbbb-bbb"), call("c", "https://meet.google.com/aaa-aaaa-aaa"));
+  assert.deepEqual(
+    meetingsBetween(ics, ...WINDOW).map((m) => [m.meetingUrl, m.uids]),
+    [
+      ["https://meet.google.com/aaa-aaaa-aaa", ["a", "c"]],
+      ["https://meet.google.com/bbb-bbbb-bbb", ["b"]],
+    ],
+  );
+});
+
+test("events without a link are never merged by time and title alone", () => {
+  const lunch = (uid) => vevent(`UID:${uid}`, "SUMMARY:Lunch", "DTSTART:20261216T100000Z", "DTEND:20261216T110000Z");
+  assert.deepEqual(meetingsBetween(feed(lunch("a"), lunch("b")), ...WINDOW).map((m) => m.uid), ["a", "b"]);
+});
