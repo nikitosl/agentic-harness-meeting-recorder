@@ -69,8 +69,15 @@ function clock(ms) {
   return h ? `${h}:${pad(m)}:${pad(total % 60)}` : `${pad(m)}:${pad(total % 60)}`;
 }
 
-/** Ask with a native notification; resolves "record" or "skip". */
-export function askWithNotification(meeting, { Notification, t, timeZone, timeoutMs = ASK_TIMEOUT_MS }) {
+/**
+ * Ask with a native notification; resolves "record" or "skip". The
+ * notification stays in `keep` while it is open: Electron drops a
+ * notification nothing refers to, and its buttons with it.
+ */
+export function askWithNotification(
+  meeting,
+  { Notification, t, timeZone, timeoutMs = ASK_TIMEOUT_MS, keep = new Set() },
+) {
   return new Promise((resolve) => {
     const people = meeting.attendees?.length ? ` · ${t.people(meeting.attendees.length)}` : "";
     const notification = new Notification({
@@ -80,11 +87,13 @@ export function askWithNotification(meeting, { Notification, t, timeZone, timeou
       closeButtonText: t.skip,
       timeoutType: "never",
     });
+    keep.add(notification);
     let settled = false;
     const settle = (answer) => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
+      keep.delete(notification);
       resolve(answer);
     };
     const timer = setTimeout(() => {
@@ -100,18 +109,24 @@ export function askWithNotification(meeting, { Notification, t, timeZone, timeou
 
 /** The calendar feed's text; errors never include the secret address. */
 export async function fetchCalendarText(url, { fetch = globalThis.fetch } = {}) {
-  let response;
-  try {
-    response = await fetch(url, { signal: AbortSignal.timeout(FETCH_TIMEOUT_MS) });
-  } catch (error) {
-    throw new Error(
+  const failed = (error) =>
+    new Error(
       error?.name === "TimeoutError"
         ? "The calendar did not answer in time."
         : "The calendar could not be reached.",
     );
+  let response;
+  try {
+    response = await fetch(url, { signal: AbortSignal.timeout(FETCH_TIMEOUT_MS) });
+  } catch (error) {
+    throw failed(error);
   }
   if (!response.ok) throw new Error(`The calendar answered ${response.status}.`);
-  return response.text();
+  try {
+    return await response.text();
+  } catch (error) {
+    throw failed(error);
+  }
 }
 
 /** Whether a Zoom call is going on: Zoom runs CptHost only during a call. */
@@ -135,25 +150,44 @@ export function trayMenu({ recording, next }, { now, t, timeZone }) {
   return items;
 }
 
+const log = (what, error) => console.error(`meeting recorder: ${what}:`, error?.message ?? error);
+
 /**
  * Start the recorder in the app. `openMeetings` shows the Meetings page.
- * Returns `{ stop }`, which ends the loop and any recording.
+ * Returns `{ stop, notifications }`: `stop()` ends the loop and any
+ * recording and withdraws open notifications; `notifications` are the ones
+ * held open.
  */
 export function startMeetingRecorder({
   electron,
   openMeetings = () => {},
   root = DEFAULT_ROOT,
   timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone,
+  fetchCalendar = (url) => fetchCalendarText(url),
+  startRecording: record = startRecording,
+  transcribe = (rootDir, id) => transcribeMeeting(rootDir, id),
 }) {
   const { app, Menu, Notification, Tray, nativeImage, shell } = electron;
   const t = strings(app.getLocale());
   let state = { recording: null, meetings: [] };
+  let stopped = false;
+  const notifications = new Set();
+  /** "Recording" notifications, closed when their recording ends. */
+  const recordingNotices = new Set();
+  const closeAll = (set) => {
+    for (const notification of [...set]) {
+      set.delete(notification);
+      notifications.delete(notification);
+      notification.close();
+    }
+  };
 
   const tray = new Tray(nativeImage.createFromNamedImage("NSTouchBarRecordStartTemplate"));
   tray.setToolTip("Agentic Harness Meeting Recorder");
 
   let recorder;
   const render = () => {
+    if (stopped) return;
     const now = new Date();
     const menu = trayMenu(
       { recording: state.recording, next: nextMeeting(state.meetings, now) },
@@ -170,48 +204,73 @@ export function startMeetingRecorder({
   recorder = createRecorder({
     root,
     timeZone,
-    fetchCalendar: (url) => fetchCalendarText(url),
-    ask: (meeting) => askWithNotification(meeting, { Notification, t, timeZone }),
+    fetchCalendar,
+    ask: async (meeting) => {
+      if (stopped) return "skip";
+      const answer = await askWithNotification(meeting, { Notification, t, timeZone, keep: notifications });
+      // An answer to a question the app withdrew on quitting does nothing.
+      return stopped ? "skip" : answer;
+    },
     notifyRecording: (meeting) => {
+      if (stopped) return;
       const notification = new Notification({
         title: t.recordingTitle(meeting.title),
         actions: [{ type: "button", text: t.stop }],
       });
-      notification.on("action", () => recorder.stop());
+      notifications.add(notification);
+      recordingNotices.add(notification);
+      notification.on("action", () => recorder.stop().catch((error) => log("stop", error)));
+      notification.on("close", () => {
+        notifications.delete(notification);
+        recordingNotices.delete(notification);
+      });
       notification.show();
     },
-    openUrl: (url) => shell.openExternal(url),
+    openUrl: (url) => {
+      Promise.resolve(shell.openExternal(url)).catch((error) => log("could not open Zoom", error));
+    },
     zoomActive: () => checkZoom(),
-    startRecording,
-    transcribe: (rootDir, id) => transcribeMeeting(rootDir, id),
+    startRecording: record,
+    transcribe,
     onChange: (next) => {
       state = next;
+      if (!next.recording) closeAll(recordingNotices);
       render();
     },
   });
 
-  let running = false;
-  const tick = async () => {
-    if (running) return;
-    running = true;
-    try {
-      await recorder.tick(new Date());
-    } catch (error) {
-      console.error("meeting recorder:", error.message);
-    } finally {
-      running = false;
-    }
+  /** The round in progress, if any; rounds never overlap. */
+  let running = null;
+  const tick = () => {
+    if (stopped || running) return running;
+    running = recorder
+      .tick(new Date())
+      .catch((error) => log("round failed", error))
+      .finally(() => {
+        running = null;
+      });
+    return running;
   };
   // The timer in the menu bar moves every second while recording.
   const clockTimer = setInterval(() => state.recording && render(), 1000);
   const loop = setInterval(tick, TICK_MS);
   render();
-  recorder.recover().then(tick);
+  recorder
+    .recover()
+    .catch((error) => log("could not recover interrupted meetings", error))
+    .then(tick);
 
   return {
+    notifications,
     async stop() {
+      stopped = true;
       clearInterval(loop);
       clearInterval(clockTimer);
+      closeAll(notifications);
+      closeAll(recordingNotices);
+      // Let a round in progress finish first, so it cannot start a
+      // recording after the one below has been stopped.
+      await running;
       await recorder.stop();
       tray.destroy();
     },

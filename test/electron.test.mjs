@@ -1,7 +1,17 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
-import { askWithNotification, checkZoom, fetchCalendarText, strings, trayMenu } from "../src/electron.mjs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import {
+  askWithNotification,
+  checkZoom,
+  fetchCalendarText,
+  startMeetingRecorder,
+  strings,
+  trayMenu,
+} from "../src/electron.mjs";
 
 const MEETING = {
   title: "Синк",
@@ -13,16 +23,20 @@ const MEETING = {
 
 class FakeNotification extends EventEmitter {
   static last = null;
+  static all = [];
   constructor(options) {
     super();
     this.options = options;
     FakeNotification.last = this;
+    FakeNotification.all.push(this);
   }
   show() {
     this.shown = true;
   }
   close() {
+    if (this.closed) return;
     this.closed = true;
+    this.emit("close");
   }
 }
 
@@ -72,6 +86,17 @@ test("fetches the calendar and reports a failure without its address", async () 
     }),
     (error) => !error.message.includes("secret"),
   );
+  await assert.rejects(
+    fetchCalendarText("https://cal/secret.ics", {
+      fetch: async () => ({
+        ok: true,
+        text: async () => {
+          throw new TypeError("body of https://cal/secret.ics was cut off");
+        },
+      }),
+    }),
+    (error) => !error.message.includes("secret"),
+  );
 });
 
 test("a Zoom call is active while Zoom's meeting process runs", async () => {
@@ -106,4 +131,181 @@ test("the tray menu shows the recording, a Stop item and the next meeting", () =
 test("the tray menu without a recording says so", () => {
   const menu = trayMenu({ recording: null, next: null }, { now: new Date(), t: strings("ru"), timeZone: "UTC" });
   assert.deepEqual(menu.map((item) => item.label ?? item.type), ["Запись не идёт", "separator", "Открыть встречи"]);
+});
+
+/** A stand-in for the parts of Electron the recorder uses. */
+function fakeElectron({ openExternal = async () => {} } = {}) {
+  const calls = { opened: [], menus: 0, destroyed: false, afterDestroy: 0 };
+  class Tray {
+    setToolTip() {}
+    setContextMenu() {
+      if (calls.destroyed) calls.afterDestroy += 1;
+      calls.menus += 1;
+    }
+    setTitle() {
+      if (calls.destroyed) calls.afterDestroy += 1;
+    }
+    destroy() {
+      calls.destroyed = true;
+    }
+  }
+  return {
+    calls,
+    electron: {
+      app: { getLocale: () => "en-US" },
+      Menu: { buildFromTemplate: (template) => template },
+      Notification: FakeNotification,
+      Tray,
+      nativeImage: { createFromNamedImage: () => ({}) },
+      shell: {
+        openExternal: (url) => {
+          calls.opened.push(url);
+          return openExternal(url);
+        },
+      },
+    },
+  };
+}
+
+const stamp = (date) => date.toISOString().replace(/[-:]/g, "").replace(/\.\d+/, "");
+
+/** A calendar with one Zoom meeting that starts now. */
+function calendarNow() {
+  const start = new Date(Math.floor(Date.now() / 60_000) * 60_000);
+  const end = new Date(+start + 30 * 60_000);
+  return [
+    "BEGIN:VCALENDAR", "VERSION:2.0", "BEGIN:VEVENT", "UID:now", "DTSTAMP:20261201T000000Z",
+    "SUMMARY:Now", `DTSTART:${stamp(start)}`, `DTEND:${stamp(end)}`,
+    "LOCATION:https://zoom.us/j/1", "END:VEVENT", "END:VCALENDAR",
+  ].join("\r\n");
+}
+
+function recorderRoot(mode) {
+  const root = mkdtempSync(join(tmpdir(), "meetings-app-"));
+  writeFileSync(join(root, "settings.json"), JSON.stringify({ mode, calendarUrl: "https://cal/secret.ics" }));
+  return root;
+}
+
+async function until(check, what) {
+  for (let i = 0; i < 200; i += 1) {
+    if (check()) return;
+    await new Promise((resolve) => setTimeout(resolve, 5));
+  }
+  assert.fail(`timed out waiting for ${what}`);
+}
+
+function fakeRecording(log) {
+  return ({ dir }) => {
+    log.push("start");
+    return {
+      started: Promise.resolve({ channels: ["mic"] }),
+      onExit: () => {},
+      stop: async () => ({ ok: true }),
+    };
+  };
+}
+
+test("stopping the app withdraws an open question and records nothing", async () => {
+  FakeNotification.all = [];
+  const root = recorderRoot("ask");
+  const { electron, calls } = fakeElectron();
+  const log = [];
+  const app = startMeetingRecorder({
+    electron, root, timeZone: "UTC",
+    fetchCalendar: async () => calendarNow(),
+    startRecording: fakeRecording(log),
+    transcribe: async () => {},
+  });
+  await until(() => FakeNotification.all.length === 1, "the question");
+  const question = FakeNotification.all[0];
+  await app.stop();
+  question.emit("action", {}, 0);
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.equal(question.closed, true);
+  assert.deepEqual(calls.opened, []);
+  assert.deepEqual(log, []);
+  assert.equal(calls.afterDestroy, 0);
+  rmSync(root, { recursive: true });
+});
+
+test("stopping right after the start leaves the menu bar alone", async () => {
+  const root = recorderRoot("off");
+  const { electron, calls } = fakeElectron();
+  const app = startMeetingRecorder({
+    electron, root, timeZone: "UTC",
+    fetchCalendar: async () => calendarNow(),
+    startRecording: fakeRecording([]),
+    transcribe: async () => {},
+  });
+  await app.stop();
+  await new Promise((resolve) => setTimeout(resolve, 30));
+  assert.equal(calls.afterDestroy, 0);
+  rmSync(root, { recursive: true });
+});
+
+test("keeps the Recording notification until the recording ends", async () => {
+  FakeNotification.all = [];
+  const root = recorderRoot("auto");
+  const { electron } = fakeElectron();
+  const log = [];
+  const app = startMeetingRecorder({
+    electron, root, timeZone: "UTC",
+    fetchCalendar: async () => calendarNow(),
+    startRecording: fakeRecording(log),
+    transcribe: async () => {},
+  });
+  await until(() => FakeNotification.all.length === 1, "the Recording notification");
+  const notice = FakeNotification.all[0];
+  assert.equal(app.notifications.has(notice), true, "held, so it is not garbage collected");
+  await app.stop();
+  assert.equal(notice.closed, true);
+  assert.equal(app.notifications.size, 0);
+  rmSync(root, { recursive: true });
+});
+
+test("a Zoom link that cannot be opened is only logged", async () => {
+  FakeNotification.all = [];
+  const root = recorderRoot("ask");
+  const { electron, calls } = fakeElectron({ openExternal: () => Promise.reject(new Error("cannot open Zoom")) });
+  const unhandled = [];
+  const onUnhandled = (error) => unhandled.push(error.message);
+  process.on("unhandledRejection", onUnhandled);
+  const app = startMeetingRecorder({
+    electron, root, timeZone: "UTC",
+    fetchCalendar: async () => calendarNow(),
+    startRecording: fakeRecording([]),
+    transcribe: async () => {},
+  });
+  await until(() => FakeNotification.all.length === 1, "the question");
+  FakeNotification.all[0].emit("action", {}, 0);
+  await until(() => calls.opened.length === 1, "Zoom to open");
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  await app.stop();
+  process.off("unhandledRejection", onUnhandled);
+  assert.deepEqual(unhandled, []);
+  rmSync(root, { recursive: true });
+});
+
+test("a meeting that cannot be recovered does not stop the loop", async () => {
+  const root = recorderRoot("off");
+  const dir = join(root, "20261216-1100-deadbeef");
+  mkdirSync(dir);
+  writeFileSync(join(dir, "meeting.json"), JSON.stringify({ id: "20261216-1100-deadbeef", recording: { state: "recording" } }));
+  chmodSync(dir, 0o500);
+  const { electron } = fakeElectron();
+  const unhandled = [];
+  const onUnhandled = (error) => unhandled.push(error.message);
+  process.on("unhandledRejection", onUnhandled);
+  const app = startMeetingRecorder({
+    electron, root, timeZone: "UTC",
+    fetchCalendar: async () => calendarNow(),
+    startRecording: fakeRecording([]),
+    transcribe: async () => {},
+  });
+  await until(() => existsSync(join(root, "status.json")), "the first round");
+  await app.stop();
+  process.off("unhandledRejection", onUnhandled);
+  chmodSync(dir, 0o700);
+  assert.deepEqual(unhandled, []);
+  rmSync(root, { recursive: true });
 });
