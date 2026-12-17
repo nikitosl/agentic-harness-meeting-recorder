@@ -9,6 +9,19 @@ import ICAL from "ical.js";
 const ZOOM_LINK =
   /https:\/\/(?:[\w-]+\.)*zoom\.us\/(?:j|my|s|w)\/[\w./?=&%-]*[\w/=&%-]/i;
 
+const MEET_LINK = /https:\/\/meet\.google\.com\/[a-z]{3}-[a-z]{4}-[a-z]{3}/i;
+
+/** The first Zoom link in the given texts, else the first Google Meet link, or null. */
+export function meetingLink(...texts) {
+  const zoom = zoomLink(...texts);
+  if (zoom) return zoom;
+  for (const text of texts) {
+    const match = typeof text === "string" ? MEET_LINK.exec(text) : null;
+    if (match) return match[0];
+  }
+  return null;
+}
+
 /** The first Zoom meeting link in the given texts, or null. */
 export function zoomLink(...texts) {
   for (const text of texts) {
@@ -96,6 +109,12 @@ function toMeeting(event, occurrenceId, start, end) {
     location: event.location ?? "",
     description,
     zoomUrl: zoomLink(event.location, description),
+    // Zoom or Google Meet; Google also puts the Meet link in its own property.
+    meetingUrl: meetingLink(
+      event.location,
+      description,
+      vevent.getFirstPropertyValue("x-google-conference"),
+    ),
     organizer: organizer ? person(organizer) : null,
     attendees: attendees(vevent),
   };
