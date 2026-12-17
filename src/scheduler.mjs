@@ -12,7 +12,7 @@ export const OFFER_GRACE_MS = 15 * 60_000;
 export const MODES = ["ask", "auto", "off"];
 
 /**
- * Actions for this moment: at most one, for the earliest due Zoom meeting.
+ * Actions for this moment: at most one, for the earliest due calendar event.
  * `mode` is one mode for every meeting, or a function giving each its own.
  */
 export function dueActions({ meetings, now, mode, handled, recording }) {
@@ -21,7 +21,6 @@ export function dueActions({ meetings, now, mode, handled, recording }) {
   const due = meetings
     .filter(
       (m) =>
-        m.zoomUrl &&
         modeOf(m) !== "off" &&
         !handled.has(m.occurrenceId) &&
         now >= m.start - OFFER_LEAD_MS &&
@@ -32,11 +31,11 @@ export function dueActions({ meetings, now, mode, handled, recording }) {
   return [{ type: modeOf(due) === "auto" ? "record" : "ask", meeting: due }];
 }
 
-/** The next Zoom meeting that has not started yet, or null. */
+/** The next calendar event that has not started yet, or null. */
 export function nextMeeting(meetings, now) {
   return (
     meetings
-      .filter((m) => m.zoomUrl && m.start > now)
+      .filter((m) => m.start > now)
       .sort((a, b) => a.start - b.start)[0] ?? null
   );
 }

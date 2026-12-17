@@ -154,7 +154,7 @@ export function createRecorder({
     writeUpcoming(
       root,
       meetings
-        .filter((m) => m.zoomUrl && m.start >= now && m.start < +now + UPCOMING_MS)
+        .filter((m) => m.start >= now && m.start < +now + UPCOMING_MS)
         .map((m) => {
           const rule = ruleFor(rules, m) ?? null;
           const effective = modeOf(m);
@@ -167,6 +167,7 @@ export function createRecorder({
             start: m.start.toISOString(),
             end: m.end.toISOString(),
             zoomUrl: m.zoomUrl,
+            meetingUrl: m.meetingUrl ?? m.zoomUrl ?? null,
             description: m.description ?? "",
             organizer: m.organizer ?? null,
             attendees: (m.attendees ?? []).map(({ name, email, status }) => ({ name, email, status })),
@@ -245,7 +246,6 @@ export function createRecorder({
     const now = meetings.find((m) => m.occurrenceId === meeting.occurrenceId);
     if (!now || modeFor(currentRules(), settings.mode)(now) === "off") return null;
     const open =
-      now?.zoomUrl &&
       latest >= now.start - OFFER_LEAD_MS &&
       latest < Math.min(+now.end, +now.start + OFFER_GRACE_MS);
     return open ? now : null;
@@ -268,7 +268,7 @@ export function createRecorder({
       return undefined;
     }
     // A call that never showed up in Zoom: stop at the scheduled end.
-    if (now > entry.meeting.end) return finish(now);
+    if (entry.meeting.end && now > entry.meeting.end) return finish(now);
     return undefined;
   }
 
@@ -314,7 +314,8 @@ export function createRecorder({
             Promise.resolve(ask(meeting)).then(async (answer) => {
               const wanted = answer === "record" && stillWanted(meeting, settings.calendarUrl);
               if (!wanted) return;
-              openUrl(wanted.zoomUrl);
+              const link = wanted.meetingUrl ?? wanted.zoomUrl;
+              if (link) openUrl(link);
               await begin(wanted, new Date(Math.max(+latest, Date.now())));
             }),
           );
@@ -322,6 +323,19 @@ export function createRecorder({
       }
       writePlan(now, settings.mode, rules);
       publish(now);
+    },
+
+    /**
+     * Record now, for a call that is not in the calendar: a meeting without
+     * a calendar event, titled `title`. It stops on Stop, or when a Zoom call
+     * it saw ends; it has no scheduled end. False if a recording runs.
+     */
+    async recordNow(now = new Date(), title = "") {
+      const occurrenceId = `manual-${now.toISOString()}`;
+      return begin(
+        { occurrenceId, uid: occurrenceId, title, start: now, end: null, zoomUrl: null, meetingUrl: null },
+        now,
+      );
     },
 
     /** Stop the current recording, as from the tray menu. */

@@ -33,12 +33,12 @@ test("stops offering a meeting 15 minutes after its start", () => {
   assert.deepEqual(run("11:15"), []);
 });
 
-test("never offers meetings without a Zoom link", () => {
-  assert.ok(run("11:00").every((a) => a.meeting !== LUNCH));
+test("offers every calendar event, with or without a meeting link", () => {
+  assert.deepEqual(run("11:01", { handled: new Set(["sync"]) }), [{ type: "ask", meeting: LUNCH }]);
 });
 
 test("asks once: a meeting already asked, skipped or recorded is not offered again", () => {
-  assert.deepEqual(run("11:01", { handled: new Set(["sync"]) }), []);
+  assert.deepEqual(run("11:01", { handled: new Set(["sync", "lunch"]) }), []);
 });
 
 test("records without asking in auto mode and does nothing when offers are off", () => {
@@ -63,8 +63,9 @@ test("offers only the earliest of meetings that start together", () => {
   assert.deepEqual(actions, [{ type: "record", meeting: SYNC }]);
 });
 
-test("nextMeeting is the next Zoom meeting that has not started", () => {
+test("nextMeeting is the next event that has not started, with or without a link", () => {
   const later = meeting("later", "14:00", "15:00");
-  assert.equal(nextMeeting([SYNC, LUNCH, later], at("11:05")), later);
+  const call = meeting("call", "13:00", "13:30", null);
+  assert.equal(nextMeeting([SYNC, LUNCH, later, call], at("11:05")), call);
   assert.equal(nextMeeting([SYNC], at("12:00")), null);
 });

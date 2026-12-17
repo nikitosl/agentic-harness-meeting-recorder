@@ -104,8 +104,10 @@ export function createMeeting(root, meeting, { now = new Date(), timeZone } = {}
     occurrenceId: meeting.occurrenceId,
     title: meeting.title,
     start: meeting.start.toISOString(),
-    end: meeting.end.toISOString(),
-    zoomUrl: meeting.zoomUrl,
+    // A recording started with "Record now" has no scheduled end.
+    end: meeting.end ? meeting.end.toISOString() : null,
+    zoomUrl: meeting.zoomUrl ?? null,
+    meetingUrl: meeting.meetingUrl ?? meeting.zoomUrl ?? null,
     location: meeting.location ?? "",
     description: meeting.description ?? "",
     organizer: meeting.organizer ?? null,

@@ -41,6 +41,8 @@ const RU = {
   },
   recordingNow: (clock) => `● Идёт запись · ${clock}`,
   notRecording: "Запись не идёт",
+  recordNow: "Записать сейчас",
+  manualTitle: (time) => `Встреча ${time}`,
   stopRecording: "Остановить запись",
   openMeetings: "Открыть встречи",
   next: (title, time) => `Следующая: ${title}, ${time}`,
@@ -55,6 +57,8 @@ const EN = {
   people: (n) => `${n} ${n === 1 ? "participant" : "participants"}`,
   recordingNow: (clock) => `● Recording · ${clock}`,
   notRecording: "Not recording",
+  recordNow: "Record now",
+  manualTitle: (time) => `Meeting ${time}`,
   stopRecording: "Stop recording",
   openMeetings: "Open meetings",
   next: (title, time) => `Next: ${title}, ${time}`,
@@ -163,7 +167,10 @@ export function trayMenu({ recording, next }, { now, t, timeZone }) {
         { label: recording.title, enabled: false },
         { label: t.stopRecording, action: "stop" },
       ]
-    : [{ label: t.notRecording, enabled: false }];
+    : [
+        { label: t.notRecording, enabled: false },
+        { label: t.recordNow, action: "recordNow" },
+      ];
   items.push({ type: "separator" }, { label: t.openMeetings, action: "open" });
   if (next) items.push({ label: t.next(next.title, time(next.start, timeZone)), enabled: false });
   return items;
@@ -224,10 +231,37 @@ export function startMeetingRecorder({
       ...item,
       ...(action === "stop" ? { click: stopFromClick } : {}),
       ...(action === "open" ? { click: openMeetings } : {}),
+      ...(action === "recordNow" ? { click: recordNowFromClick } : {}),
     }));
     tray.setContextMenu(Menu.buildFromTemplate(menu));
     tray.setTitle(state.recording ? clock(now - state.recording.startedAt) : "");
   };
+
+  const notifyRecording = (meeting) => {
+    if (stopped) return;
+    const notification = new Notification({
+      title: t.recordingTitle(meeting.title),
+      actions: [{ type: "button", text: t.stop }],
+    });
+    notifications.add(notification);
+    recordingNotices.add(notification);
+    notification.on("action", stopFromClick);
+    notification.on("close", () => {
+      notifications.delete(notification);
+      recordingNotices.delete(notification);
+    });
+    notification.show();
+  };
+
+  /** Record now, from the menu: a recording without a calendar event. */
+  const recordNowFromClick = () =>
+    Promise.resolve()
+      .then(() => {
+        const now = new Date();
+        const title = t.manualTitle(time(now, timeZone));
+        return recorder.recordNow(now, title).then((ok) => ok && notifyRecording({ title }));
+      })
+      .catch((error) => log("record now", error));
 
   recorder = createRecorder({
     root,
@@ -239,21 +273,7 @@ export function startMeetingRecorder({
       // An answer to a question the app withdrew on quitting does nothing.
       return stopped ? "skip" : answer;
     },
-    notifyRecording: (meeting) => {
-      if (stopped) return;
-      const notification = new Notification({
-        title: t.recordingTitle(meeting.title),
-        actions: [{ type: "button", text: t.stop }],
-      });
-      notifications.add(notification);
-      recordingNotices.add(notification);
-      notification.on("action", stopFromClick);
-      notification.on("close", () => {
-        notifications.delete(notification);
-        recordingNotices.delete(notification);
-      });
-      notification.show();
-    },
+    notifyRecording,
     openUrl: (url) => {
       Promise.resolve(shell.openExternal(url)).catch((error) => log("could not open Zoom", error));
     },
