@@ -225,14 +225,19 @@ export function createRecorder({
       latest = now;
       const round = ++rounds;
       const read = readSettings(root);
-      await refreshCalendar(now, read);
-      // A newer round has started while the calendar was read: it acts.
-      if (round !== rounds) return;
-      // Read again: the settings may have changed during a slow read. A new
+      // After each wait the round goes on only with what is true now: no
+      // newer round has started, and the settings are read again. A new
       // calendar address is read by the next round, before anything is done.
-      const settings = readSettings(root);
-      if (settings.calendarUrl !== read.calendarUrl) return;
+      const fresh = () => {
+        if (round !== rounds) return null;
+        const settings = readSettings(root);
+        return settings.calendarUrl === read.calendarUrl ? settings : null;
+      };
+      await refreshCalendar(now, read);
+      if (!fresh()) return;
       if (current) await checkRecording(now);
+      const settings = fresh();
+      if (!settings) return;
       for (const action of dueActions({
         meetings,
         now,
