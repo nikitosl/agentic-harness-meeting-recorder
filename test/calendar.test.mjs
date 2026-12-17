@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { meetingsBetween, withoutDistantEvents, zoomLink } from "../src/calendar.mjs";
+import { meetingLink, meetingsBetween, withoutDistantEvents, zoomLink } from "../src/calendar.mjs";
 
 const ICS = readFileSync(new URL("./fixtures/google.ics", import.meta.url), "utf8");
 const DAY = [new Date("2026-12-16T00:00:00+03:00"), new Date("2026-12-17T00:00:00+03:00")];
@@ -251,4 +251,42 @@ test("keeps a COUNT series whose BY rules can spread repeats over years", () => 
   const window = [new Date("2026-01-16T00:00:00Z"), new Date("2026-01-17T00:00:00Z")];
   assert.deepEqual(uids(withoutDistantEvents(ics, ...window)), ["january"]);
   assert.deepEqual(meetingsBetween(ics, ...window).map((m) => m.title), ["January"]);
+});
+
+test("meetingLink finds a Zoom or a Google Meet link, Zoom first", () => {
+  assert.equal(meetingLink("Join: https://meet.google.com/abc-defg-hij"), "https://meet.google.com/abc-defg-hij");
+  assert.equal(meetingLink("https://meet.google.com/abc-defg-hij", "https://zoom.us/j/5"), "https://zoom.us/j/5");
+  assert.equal(meetingLink("lunch", null), null);
+});
+
+test("reads the Google Meet link Google puts in its own property", () => {
+  const ics = feed(vevent("UID:meet", "SUMMARY:Legal", "DTSTART:20261216T100000Z", "DTEND:20261216T110000Z", "X-GOOGLE-CONFERENCE:https://meet.google.com/abc-defg-hij"));
+  const [meeting] = meetingsBetween(ics, ...WINDOW);
+  assert.equal(meeting.zoomUrl, null);
+  assert.equal(meeting.meetingUrl, "https://meet.google.com/abc-defg-hij");
+});
+
+test("an event without any meeting link is still listed", () => {
+  const ics = feed(vevent("UID:lunch", "SUMMARY:Lunch", "DTSTART:20261216T100000Z", "DTEND:20261216T110000Z"));
+  const [meeting] = meetingsBetween(ics, ...WINDOW);
+  assert.equal(meeting.title, "Lunch");
+  assert.equal(meeting.meetingUrl, null);
+});
+
+test("different Google Meet calls at the same time and with the same title stay apart", () => {
+  const call = (uid, link) =>
+    vevent(`UID:${uid}`, "SUMMARY:1:1", "DTSTART:20261216T100000Z", "DTEND:20261216T103000Z", `X-GOOGLE-CONFERENCE:${link}`);
+  const ics = feed(call("a", "https://meet.google.com/aaa-aaaa-aaa"), call("b", "https://meet.google.com/bbb-bbbb-bbb"), call("c", "https://meet.google.com/aaa-aaaa-aaa"));
+  assert.deepEqual(
+    meetingsBetween(ics, ...WINDOW).map((m) => [m.meetingUrl, m.uids]),
+    [
+      ["https://meet.google.com/aaa-aaaa-aaa", ["a", "c"]],
+      ["https://meet.google.com/bbb-bbbb-bbb", ["b"]],
+    ],
+  );
+});
+
+test("events without a link are never merged by time and title alone", () => {
+  const lunch = (uid) => vevent(`UID:${uid}`, "SUMMARY:Lunch", "DTSTART:20261216T100000Z", "DTEND:20261216T110000Z");
+  assert.deepEqual(meetingsBetween(feed(lunch("a"), lunch("b")), ...WINDOW).map((m) => m.uid), ["a", "b"]);
 });

@@ -642,3 +642,48 @@ test("a broken rules file at the start asks instead of recording automatically",
   assert.equal(log.filter(([e]) => e === "ask").length, 1);
   rmSync(root, { recursive: true });
 });
+
+test("every calendar event is planned and offered, and Record opens its link if it has one", async () => {
+  const ics = calendar(
+    event("meet", "20261216T110000Z", "20261216T114500Z", "https://meet.google.com/abc-defg-hij"),
+  ).concat("");
+  const noLink = calendar(event("lunch", "20261216T110000Z", "20261216T120000Z", "Room 4"));
+  for (const [feed, link] of [[ics, "https://meet.google.com/abc-defg-hij"], [noLink, null]]) {
+    const { root, log, recorder, meetingDirs } = setup({ ics: feed });
+    await recorder.tick(at("10:30"));
+    const [planned] = json(join(root, "upcoming.json"));
+    assert.equal(planned.meetingUrl, link);
+    assert.equal(planned.plan, "ask");
+    await recorder.tick(at("11:00"));
+    await recorder.idle();
+    assert.equal(log.filter(([e]) => e === "ask").length, 1);
+    assert.deepEqual(log.filter(([e]) => e === "open").map(([, url]) => url), link ? [link] : []);
+    assert.equal(meetingDirs().length, 1);
+    rmSync(root, { recursive: true });
+  }
+});
+
+test("Record now records at once without a calendar event and stops only on Stop", async () => {
+  const { root, log, recorder, meetingDirs } = setup({ ics: calendar() });
+  assert.equal(await recorder.recordNow(at("09:00"), "Meeting 09:00"), true);
+  const [id] = meetingDirs();
+  const meeting = json(join(root, id, "meeting.json"));
+  assert.equal(meeting.title, "Meeting 09:00");
+  assert.equal(meeting.end, null);
+  assert.equal(meeting.recording.state, "recording");
+  await recorder.tick(at("13:00"));
+  assert.equal(log.filter(([e]) => e === "stop").length, 0, "no scheduled end to stop at");
+  await recorder.stop(at("13:05"));
+  await recorder.idle();
+  assert.equal(log.filter(([e]) => e === "stop").length, 1);
+  rmSync(root, { recursive: true });
+});
+
+test("Record now does nothing while a recording runs", async () => {
+  const { root, recorder, meetingDirs } = setup({ mode: "auto" });
+  await recorder.tick(at("11:00"));
+  await recorder.idle();
+  assert.equal(await recorder.recordNow(at("11:05"), "Meeting 11:05"), false);
+  assert.equal(meetingDirs().length, 1);
+  rmSync(root, { recursive: true });
+});
