@@ -429,3 +429,50 @@ test("a slow answer from the old calendar does not replace the new one", async (
   assert.deepEqual(json(join(root, "upcoming.json")).map((m) => m.title), ["new"]);
   rmSync(root, { recursive: true });
 });
+
+test("a round overtaken by a newer one does nothing with old settings", async () => {
+  const slow = deferred();
+  const { root, log, recorder, setSettings, meetingDirs } = setup({
+    mode: "auto",
+    ics: (url) =>
+      url.includes("new")
+        ? calendar(event("new", "20261216T110000Z", "20261216T113000Z", "https://zoom.us/j/new"))
+        : slow.promise,
+  });
+  const first = recorder.tick(at("11:00"));
+  setSettings({ mode: "off", calendarUrl: "https://cal/new.ics" });
+  await recorder.tick(at("11:00"));
+  slow.resolve(calendar(event("old", "20261216T110000Z", "20261216T113000Z", "https://zoom.us/j/old")));
+  await first;
+  await recorder.idle();
+  assert.equal(log.filter(([e]) => e === "start").length, 0);
+  assert.deepEqual(meetingDirs(), []);
+  rmSync(root, { recursive: true });
+});
+
+test("a mode changed during a slow calendar read applies to that round", async () => {
+  const slow = deferred();
+  const { root, log, recorder, setSettings } = setup({ mode: "auto", ics: () => slow.promise });
+  const round = recorder.tick(at("11:00"));
+  setSettings({ mode: "off", calendarUrl: "https://cal/secret.ics" });
+  slow.resolve(ICS("20261216T110000Z", "20261216T114500Z"));
+  await round;
+  await recorder.idle();
+  assert.equal(log.filter(([e]) => e === "start").length, 0);
+  rmSync(root, { recursive: true });
+});
+
+test("a calendar address changed during a slow read is not acted on with the old meetings", async () => {
+  const slow = deferred();
+  const { root, log, recorder, setSettings } = setup({
+    mode: "auto",
+    ics: (url) => (url.includes("new") ? calendar() : slow.promise),
+  });
+  const round = recorder.tick(at("11:00"));
+  setSettings({ mode: "auto", calendarUrl: "https://cal/new.ics" });
+  slow.resolve(ICS("20261216T110000Z", "20261216T114500Z"));
+  await round;
+  await recorder.idle();
+  assert.equal(log.filter(([e]) => e === "start").length, 0);
+  rmSync(root, { recursive: true });
+});
