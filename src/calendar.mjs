@@ -271,13 +271,19 @@ export function meetingsBetween(icsText, from, to, { onWarning = () => {} } = {}
   // Google keeps copies of a meeting as separate series (each with its own
   // UID) after it is moved or split; one meeting is listed once, as the copy
   // with the smallest id, so the choice does not depend on the feed's order.
-  const seen = new Set();
+  // `uids` lists the UIDs of all its copies, the kept one first.
+  const kept = new Map();
   return meetings
     .sort((a, b) => a.start - b.start || (a.occurrenceId < b.occurrenceId ? -1 : 1))
     .filter((m) => {
       const key = `${+m.start}\n${m.title}\n${m.zoomUrl ?? ""}`;
-      if (seen.has(key)) return false;
-      seen.add(key);
+      const first = kept.get(key);
+      if (first) {
+        if (!first.uids.includes(m.uid)) first.uids.push(m.uid);
+        return false;
+      }
+      m.uids = [m.uid];
+      kept.set(key, m);
       return true;
     });
 }

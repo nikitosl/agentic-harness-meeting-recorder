@@ -5,11 +5,12 @@
  * Electron module in, so this file never imports Electron itself.
  */
 import { execFile as execFileCallback } from "node:child_process";
+import { watch } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { nextMeeting } from "./scheduler.mjs";
 import { createRecorder } from "./recorder.mjs";
 import { startRecording } from "./helper.mjs";
-import { DEFAULT_ROOT } from "./store.mjs";
+import { DEFAULT_ROOT, ensureRoot } from "./store.mjs";
 import { transcribeMeeting } from "./transcribe-meeting.mjs";
 
 const TRAY_ICON = fileURLToPath(new URL("../assets/trayTemplate.png", import.meta.url));
@@ -268,16 +269,38 @@ export function startMeetingRecorder({
 
   /** The round in progress, if any; rounds never overlap. */
   let running = null;
+  /** A round was asked for while one ran: run it right after. */
+  let again = false;
   const tick = () => {
-    if (stopped || running) return running;
+    if (stopped) return running;
+    if (running) {
+      again = true;
+      return running;
+    }
     running = recorder
       .tick(new Date())
       .catch((error) => log("round failed", error))
       .finally(() => {
         running = null;
+        if (again) {
+          again = false;
+          tick();
+        }
       });
     return running;
   };
+  // The Meetings page's Refresh leaves a `refresh` file: start a round at
+  // once instead of waiting for the next one.
+  let watcher = null;
+  try {
+    ensureRoot(root);
+    watcher = watch(root, (event, name) => {
+      if (name === "refresh") tick();
+    });
+    watcher.on("error", (error) => log("cannot watch for refresh requests", error));
+  } catch (error) {
+    log("cannot watch for refresh requests", error);
+  }
   // The timer in the menu bar moves every second while recording.
   const clockTimer = setInterval(() => state.recording && render(), 1000);
   const loop = setInterval(tick, TICK_MS);
@@ -291,6 +314,7 @@ export function startMeetingRecorder({
     notifications,
     async stop() {
       stopped = true;
+      watcher?.close();
       clearInterval(loop);
       clearInterval(clockTimer);
       closeAll(notifications);
