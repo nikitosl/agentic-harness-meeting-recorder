@@ -242,3 +242,13 @@ test("the same meeting kept as several series in the feed is listed once", () =>
   const reversed = feed(copy("c"), copy("b"), copy("a"));
   assert.equal(meetingsBetween(reversed, ...WINDOW)[0].occurrenceId, meetings[0].occurrenceId);
 });
+
+test("keeps a COUNT series whose BY rules can spread repeats over years", () => {
+  const ics = feed(
+    vevent("UID:january", "SUMMARY:January", "DTSTART:20250116T100000Z", "DTEND:20250116T110000Z", "RRULE:FREQ=MONTHLY;COUNT=2;BYMONTH=1"),
+    vevent("UID:weekday", "DTSTART:20250117T100000Z", "DTEND:20250117T110000Z", "RRULE:FREQ=WEEKLY;WKST=MO;COUNT=1;BYDAY=FR"),
+  );
+  const window = [new Date("2026-01-16T00:00:00Z"), new Date("2026-01-17T00:00:00Z")];
+  assert.deepEqual(uids(withoutDistantEvents(ics, ...window)), ["january"]);
+  assert.deepEqual(meetingsBetween(ics, ...window).map((m) => m.title), ["January"]);
+});

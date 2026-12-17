@@ -113,7 +113,7 @@ function dayOf(event, name) {
   return event.match(new RegExp(String.raw`^${name}(?:;[^:\r\n]*)?:(\d{8})`, "im"))?.[1] ?? "";
 }
 
-/** Days between repeats at most, per FREQ, with room for BY* rules that skip some. */
+/** Days between repeats at most, per FREQ, for rules without BY* parts. */
 const MAX_GAP_DAYS = { SECONDLY: 1, MINUTELY: 1, HOURLY: 1, DAILY: 2, WEEKLY: 14, MONTHLY: 62, YEARLY: 4 * 366 };
 
 /** Whether a series certainly ended before `first` (YYYYMMDD). */
@@ -123,7 +123,12 @@ function endedBefore(event, first) {
   const until = rule.match(/UNTIL=(\d{8})/)?.[1];
   if (until) return until < first;
   const count = Number(rule.match(/COUNT=(\d+)/)?.[1]);
-  const gap = MAX_GAP_DAYS[rule.match(/FREQ=([A-Z]+)/)?.[1]];
+  const freq = rule.match(/FREQ=([A-Z]+)/)?.[1];
+  // BY* rules can spread repeats far apart (BYMONTH=1 repeats yearly); only
+  // plain rules, and weekly ones on plain weekdays, are bounded.
+  const by = [...rule.matchAll(/(BY[A-Z]+)=([^;]*)/g)];
+  const plain = by.every(([, name, value]) => freq === "WEEKLY" && name === "BYDAY" && /^(?:MO|TU|WE|TH|FR|SA|SU)(?:,(?:MO|TU|WE|TH|FR|SA|SU))*$/.test(value));
+  const gap = plain ? MAX_GAP_DAYS[freq] : undefined;
   const start = dayOf(event, "DTSTART");
   if (!count || !gap || !start) return false;
   const interval = Number(rule.match(/INTERVAL=(\d+)/)?.[1]) || 1;
