@@ -69,6 +69,18 @@ function clock(ms) {
   return h ? `${h}:${pad(m)}:${pad(total % 60)}` : `${pad(m)}:${pad(total % 60)}`;
 }
 
+/** Open questions and how to settle each as skipped. */
+const questions = new WeakMap();
+
+/**
+ * Close a notification; an open question counts as skipped at once, since
+ * Electron does not always send "close" for a notification closed in code.
+ */
+export function withdraw(notification) {
+  notification.close();
+  questions.get(notification)?.();
+}
+
 /**
  * Ask with a native notification; resolves "record" or "skip". The
  * notification stays in `keep` while it is open: Electron drops a
@@ -94,8 +106,10 @@ export function askWithNotification(
       settled = true;
       clearTimeout(timer);
       keep.delete(notification);
+      questions.delete(notification);
       resolve(answer);
     };
+    questions.set(notification, () => settle("skip"));
     const timer = setTimeout(() => {
       notification.close();
       settle("skip");
@@ -178,9 +192,14 @@ export function startMeetingRecorder({
     for (const notification of [...set]) {
       set.delete(notification);
       notifications.delete(notification);
-      notification.close();
+      withdraw(notification);
     }
   };
+  /** Stop from a click: never throws into Electron, even synchronously. */
+  const stopFromClick = () =>
+    Promise.resolve()
+      .then(() => recorder.stop())
+      .catch((error) => log("stop", error));
 
   const tray = new Tray(nativeImage.createFromNamedImage("NSTouchBarRecordStartTemplate"));
   tray.setToolTip("Agentic Harness Meeting Recorder");
@@ -194,7 +213,7 @@ export function startMeetingRecorder({
       { now, t, timeZone },
     ).map(({ action, ...item }) => ({
       ...item,
-      ...(action === "stop" ? { click: () => recorder.stop().catch((error) => log("stop", error)) } : {}),
+      ...(action === "stop" ? { click: stopFromClick } : {}),
       ...(action === "open" ? { click: openMeetings } : {}),
     }));
     tray.setContextMenu(Menu.buildFromTemplate(menu));
@@ -219,7 +238,7 @@ export function startMeetingRecorder({
       });
       notifications.add(notification);
       recordingNotices.add(notification);
-      notification.on("action", () => recorder.stop().catch((error) => log("stop", error)));
+      notification.on("action", stopFromClick);
       notification.on("close", () => {
         notifications.delete(notification);
         recordingNotices.delete(notification);

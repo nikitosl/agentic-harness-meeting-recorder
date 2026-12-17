@@ -11,6 +11,7 @@ import {
   startMeetingRecorder,
   strings,
   trayMenu,
+  withdraw,
 } from "../src/electron.mjs";
 
 const MEETING = {
@@ -336,5 +337,41 @@ test("a failed stop from the menu is logged and quitting still removes the menu 
   process.off("unhandledRejection", onUnhandled);
   assert.deepEqual(unhandled, []);
   assert.equal(calls.destroyed, true);
+  rmSync(root, { recursive: true });
+});
+
+test("a withdrawn question counts as skip even when Electron sends no close event", async () => {
+  class SilentNotification extends FakeNotification {
+    close() {
+      this.closed = true;
+    }
+  }
+  const answer = askWithNotification(MEETING, { Notification: SilentNotification, t: strings("en"), timeZone: "UTC" });
+  withdraw(SilentNotification.last);
+  assert.equal(SilentNotification.last.closed, true);
+  assert.equal(await answer, "skip");
+});
+
+test("Stop never throws into Electron, even when the meetings folder cannot be written", async () => {
+  FakeNotification.all = [];
+  const root = recorderRoot("auto");
+  const { electron, calls } = fakeElectron();
+  const app = startMeetingRecorder({
+    electron, root, timeZone: "UTC",
+    fetchCalendar: async () => calendarNow(),
+    startRecording: fakeRecording([]),
+    transcribe: async () => {},
+  });
+  await until(() => calls.menu.some((item) => item.label === "Stop recording"), "the Stop item");
+  await until(() => FakeNotification.all.length === 1, "the Recording notification");
+  chmodSync(root, 0o500);
+  try {
+    assert.doesNotThrow(() => calls.menu.find((item) => item.label === "Stop recording").click());
+    assert.doesNotThrow(() => FakeNotification.all[0].emit("action", {}, 0));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  } finally {
+    chmodSync(root, 0o700);
+  }
+  await app.stop().catch(() => {});
   rmSync(root, { recursive: true });
 });
