@@ -15,7 +15,8 @@ import { transcribeMeeting } from "./transcribe-meeting.mjs";
 export const TICK_MS = 30_000;
 /** A question nobody answers is withdrawn after this long. */
 const ASK_TIMEOUT_MS = 15 * 60_000;
-const FETCH_TIMEOUT_MS = 20_000;
+/** A Google calendar with years of history is ~20 MB and takes ~30 s. */
+export const FETCH_TIMEOUT_MS = 120_000;
 
 const RU = {
   record: "Записать",

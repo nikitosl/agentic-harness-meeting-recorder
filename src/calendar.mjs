@@ -105,6 +105,36 @@ const isCancelled = (event) =>
   String(event.component.getFirstPropertyValue("status") ?? "").toUpperCase() ===
   "CANCELLED";
 
+const DAY_MS = 86_400_000;
+const yyyymmdd = (date) => date.toISOString().slice(0, 10).replaceAll("-", "");
+
+/** The date (YYYYMMDD) of a date-time property in an unfolded event, or "". */
+function dayOf(event, name) {
+  return event.match(new RegExp(`^${name}(?:;[^:\\r\\n]*)?:(\\d{8})`, "m"))?.[1] ?? "";
+}
+
+/**
+ * The feed without events that cannot start in [from, to): one-off events
+ * and moved occurrences dated far from it, and series that ended before it.
+ * A Google calendar with years of history is tens of megabytes, which
+ * ical.js cannot parse whole; what is left is small. Dates are compared as
+ * written, with two days to spare for time zones.
+ */
+export function withoutDistantEvents(icsText, from, to) {
+  const first = yyyymmdd(new Date(+from - 2 * DAY_MS));
+  const last = yyyymmdd(new Date(+to + 2 * DAY_MS));
+  const near = (day) => day !== "" && day >= first && day <= last;
+  return icsText.replace(/^BEGIN:VEVENT\r?\n[\s\S]*?^END:VEVENT(?:\r?\n)?/gm, (block) => {
+    const event = block.replace(/\r?\n[ \t]/g, "");
+    if (/^(?:RRULE|RDATE)[;:]/m.test(event)) {
+      const until = event.match(/^RRULE[;:][^\r\n]*UNTIL=(\d{8})/m)?.[1];
+      return until && until < first ? "" : block;
+    }
+    // A moved occurrence matters where it moved to and where it was.
+    return near(dayOf(event, "DTSTART")) || near(dayOf(event, "RECURRENCE-ID")) ? block : "";
+  });
+}
+
 function parse(icsText) {
   let root;
   try {
@@ -129,7 +159,7 @@ function parse(icsText) {
  * as ones in an unknown time zone, are skipped and reported to `onWarning`.
  */
 export function meetingsBetween(icsText, from, to, { onWarning = () => {} } = {}) {
-  const root = parse(icsText);
+  const root = parse(withoutDistantEvents(icsText, from, to));
   const masters = new Map();
   const orphans = [];
   const exceptions = [];
