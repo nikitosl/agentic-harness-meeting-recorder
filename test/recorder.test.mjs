@@ -503,3 +503,101 @@ test("settings changed while a recording stops apply before the next one starts"
   assert.equal(log.filter(([e]) => e === "start").length, 1, "b is not recorded");
   rmSync(root, { recursive: true });
 });
+
+const rules = (root, value) => writeFileSync(join(root, "meeting-rules.json"), JSON.stringify(value));
+
+test("a meeting set to record automatically is recorded without asking", async () => {
+  const { root, log, recorder, meetingDirs } = setup();
+  rules(root, { sync: { mode: "auto", title: "Sync" } });
+  await recorder.tick(at("11:00"));
+  await recorder.idle();
+  assert.equal(log.filter(([e]) => e === "ask").length, 0);
+  assert.equal(meetingDirs().length, 1);
+  rmSync(root, { recursive: true });
+});
+
+test("a meeting set not to record, or hidden, is neither asked about nor recorded", async () => {
+  for (const mode of ["skip", "hidden"]) {
+    const { root, log, recorder, meetingDirs } = setup({ mode: "auto" });
+    rules(root, { sync: { mode, title: "Sync" } });
+    await recorder.tick(at("11:00"));
+    await recorder.idle();
+    assert.equal(log.filter(([e]) => e === "ask").length, 0, mode);
+    assert.deepEqual(meetingDirs(), [], mode);
+    rmSync(root, { recursive: true });
+  }
+});
+
+test("a meeting set to ask is asked about even when new meetings are not offered", async () => {
+  const { root, log, recorder } = setup({ mode: "off", answer: "skip" });
+  rules(root, { sync: { mode: "ask", title: "Sync" } });
+  await recorder.tick(at("11:00"));
+  await recorder.idle();
+  assert.equal(log.filter(([e]) => e === "ask").length, 1);
+  rmSync(root, { recursive: true });
+});
+
+test("a rule for a series applies to all its future meetings", async () => {
+  const series = calendar(event("daily", "20261215T110000Z", "20261215T111500Z", "https://zoom.us/j/9"))
+    .replace("LOCATION:https://zoom.us/j/9", "LOCATION:https://zoom.us/j/9\r\nRRULE:FREQ=DAILY");
+  const { root, log, recorder, meetingDirs } = setup({ ics: series });
+  rules(root, { daily: { mode: "auto", title: "daily" } });
+  await recorder.tick(at("10:30"));
+  const [next] = json(join(root, "upcoming.json"));
+  assert.deepEqual([next.uid, next.recurring, next.rule, next.plan], ["daily", true, "auto", "record"]);
+  assert.notEqual(next.occurrenceId, "daily");
+  await recorder.tick(at("11:00"));
+  await recorder.idle();
+  assert.equal(meetingDirs().length, 1);
+  assert.equal(log.filter(([e]) => e === "ask").length, 0);
+  rmSync(root, { recursive: true });
+});
+
+test("the plan carries what the Meetings page shows about each upcoming meeting", async () => {
+  const ics = ICS("20261216T110000Z", "20261216T114500Z", ["DESCRIPTION:Agenda", "ORGANIZER;CN=Ivan:mailto:i@example.com"]);
+  const { root, recorder } = setup({ ics });
+  rules(root, { other: { mode: "hidden", title: "Old" } });
+  await recorder.tick(at("09:00"));
+  const [meeting] = json(join(root, "upcoming.json"));
+  assert.equal(meeting.uid, "sync");
+  assert.equal(meeting.recurring, false);
+  assert.equal(meeting.description, "Agenda");
+  assert.deepEqual(meeting.organizer, { name: "Ivan", email: "i@example.com" });
+  assert.equal(meeting.attendees[0].name, "Olga");
+  assert.equal(meeting.attendees[0].status, "accepted");
+  assert.equal(meeting.rule, null);
+  assert.equal(meeting.plan, "ask");
+  rmSync(root, { recursive: true });
+});
+
+test("a hidden meeting stays in the plan marked hidden, so it can be brought back", async () => {
+  const { root, recorder } = setup();
+  rules(root, { sync: { mode: "hidden", title: "Sync" } });
+  await recorder.tick(at("09:00"));
+  const [meeting] = json(join(root, "upcoming.json"));
+  assert.equal(meeting.rule, "hidden");
+  assert.equal(meeting.plan, "hidden");
+  rmSync(root, { recursive: true });
+});
+
+test("a refresh request reads the calendar at once and is cleared", async () => {
+  const { root, log, recorder } = setup();
+  await recorder.tick(at("09:00"));
+  writeFileSync(join(root, "refresh"), "");
+  await recorder.tick(at("09:01"));
+  assert.equal(log.filter(([e]) => e === "fetch").length, 2);
+  assert.equal(existsSync(join(root, "refresh")), false);
+  rmSync(root, { recursive: true });
+});
+
+test("a late answer does not record a meeting set not to record meanwhile", async () => {
+  const reply = deferred();
+  const { root, log, recorder, meetingDirs } = setup({ answer: () => reply.promise });
+  await recorder.tick(at("11:00"));
+  rules(root, { sync: { mode: "skip", title: "Sync" } });
+  reply.resolve("record");
+  await recorder.idle();
+  assert.equal(log.filter(([e]) => e === "open").length, 0);
+  assert.deepEqual(meetingDirs(), []);
+  rmSync(root, { recursive: true });
+});
