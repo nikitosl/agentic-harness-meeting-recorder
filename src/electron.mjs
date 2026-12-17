@@ -194,7 +194,7 @@ export function startMeetingRecorder({
       { now, t, timeZone },
     ).map(({ action, ...item }) => ({
       ...item,
-      ...(action === "stop" ? { click: () => recorder.stop() } : {}),
+      ...(action === "stop" ? { click: () => recorder.stop().catch((error) => log("stop", error)) } : {}),
       ...(action === "open" ? { click: openMeetings } : {}),
     }));
     tray.setContextMenu(Menu.buildFromTemplate(menu));
@@ -270,9 +270,12 @@ export function startMeetingRecorder({
       closeAll(recordingNotices);
       // Let a round in progress finish first, so it cannot start a
       // recording after the one below has been stopped.
-      await running;
-      await recorder.stop();
-      tray.destroy();
+      try {
+        await running;
+        await recorder.stop();
+      } finally {
+        tray.destroy();
+      }
     },
   };
 }
