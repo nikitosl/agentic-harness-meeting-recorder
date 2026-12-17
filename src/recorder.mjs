@@ -10,10 +10,13 @@ import { join } from "node:path";
 import { meetingsBetween } from "./calendar.mjs";
 import { OFFER_GRACE_MS, OFFER_LEAD_MS, dueActions } from "./scheduler.mjs";
 import {
+  clearRefresh,
   clearStop,
   createMeeting,
   readRecorderState,
+  readRules,
   readSettings,
+  refreshRequested,
   stopRequested,
   updateRecording,
   writeRecorderState,
@@ -116,20 +119,48 @@ export function createRecorder({
     }
   }
 
-  function writePlan(now, mode) {
+  /**
+   * A meeting's mode: the user's choice for its series in meeting-rules.json,
+   * else the mode for new meetings. "skip" and "hidden" mean "off".
+   */
+  const modeFor = (rules, mode) => (m) => {
+    const rule = rules.get(m.uid);
+    if (rule === "skip" || rule === "hidden") return "off";
+    return rule ?? mode;
+  };
+
+  function writePlan(now, mode, rules) {
+    const modeOf = modeFor(rules, mode);
     writeUpcoming(
       root,
       meetings
         .filter((m) => m.zoomUrl && m.start >= now && m.start < +now + UPCOMING_MS)
-        .map((m) => ({
-          occurrenceId: m.occurrenceId,
-          title: m.title,
-          start: m.start.toISOString(),
-          end: m.end.toISOString(),
-          zoomUrl: m.zoomUrl,
-          attendeeCount: m.attendees?.length ?? 0,
-          plan: mode === "off" || handled.has(m.occurrenceId) ? "skip" : mode === "auto" ? "record" : "ask",
-        })),
+        .map((m) => {
+          const rule = rules.get(m.uid) ?? null;
+          const effective = modeOf(m);
+          return {
+            occurrenceId: m.occurrenceId,
+            uid: m.uid,
+            recurring: m.occurrenceId !== m.uid,
+            title: m.title,
+            start: m.start.toISOString(),
+            end: m.end.toISOString(),
+            zoomUrl: m.zoomUrl,
+            description: m.description ?? "",
+            organizer: m.organizer ?? null,
+            attendees: (m.attendees ?? []).map(({ name, email, status }) => ({ name, email, status })),
+            attendeeCount: m.attendees?.length ?? 0,
+            rule,
+            plan:
+              rule === "hidden"
+                ? "hidden"
+                : effective === "off" || handled.has(m.occurrenceId)
+                  ? "skip"
+                  : effective === "auto"
+                    ? "record"
+                    : "ask",
+          };
+        }),
     );
   }
 
@@ -189,8 +220,9 @@ export function createRecorder({
    */
   function stillWanted(meeting, calendarUrl) {
     const settings = readSettings(root);
-    if (current || stopping || settings.mode === "off" || settings.calendarUrl !== calendarUrl) return null;
+    if (current || stopping || settings.calendarUrl !== calendarUrl) return null;
     const now = meetings.find((m) => m.occurrenceId === meeting.occurrenceId);
+    if (!now || modeFor(readRules(root), settings.mode)(now) === "off") return null;
     const open =
       now?.zoomUrl &&
       latest >= now.start - OFFER_LEAD_MS &&
@@ -225,6 +257,11 @@ export function createRecorder({
       latest = now;
       const round = ++rounds;
       const read = readSettings(root);
+      // The Meetings page's Refresh: read the calendar now, not in 5 minutes.
+      if (refreshRequested(root)) {
+        clearRefresh(root);
+        fetchedAt = 0;
+      }
       // After each wait the round goes on only with what is true now: no
       // newer round has started, and the settings are read again. A new
       // calendar address is read by the next round, before anything is done.
@@ -238,10 +275,11 @@ export function createRecorder({
       if (current) await checkRecording(now);
       const settings = fresh();
       if (!settings) return;
+      const rules = readRules(root);
       for (const action of dueActions({
         meetings,
         now,
-        mode: settings.mode,
+        mode: modeFor(rules, settings.mode),
         handled: new Set(handled.keys()),
         recording: Boolean(current || stopping),
       })) {
@@ -261,7 +299,7 @@ export function createRecorder({
           );
         }
       }
-      writePlan(now, settings.mode);
+      writePlan(now, settings.mode, rules);
       publish(now);
     },
 

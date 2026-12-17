@@ -169,6 +169,31 @@ export function writeRecorderState(root, { handled }) {
 
 export const stopRequested = (root, id) => existsSync(join(meetingDir(root, id), "stop"));
 
+/** What the user chose for a meeting, applied to every meeting of its series. */
+export const RULE_MODES = ["ask", "auto", "skip", "hidden"];
+
+/**
+ * The Meetings page's choices per meeting, keyed by the calendar UID (one
+ * UID covers a whole series): `{ [uid]: { mode, title } }` in
+ * meeting-rules.json. Entries with an unknown mode are ignored.
+ */
+export function readRules(root) {
+  const raw = readJson(join(root, "meeting-rules.json"), {});
+  const rules = new Map();
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return rules;
+  for (const [uid, rule] of Object.entries(raw)) {
+    if (rule && RULE_MODES.includes(rule.mode)) rules.set(uid, rule.mode);
+  }
+  return rules;
+}
+
+/** The Meetings page asks for the calendar to be read again now. */
+export const refreshRequested = (root) => existsSync(join(root, "refresh"));
+
+export function clearRefresh(root) {
+  rmSync(join(root, "refresh"), { force: true });
+}
+
 export function clearStop(root, id) {
   rmSync(join(meetingDir(root, id), "stop"), { force: true });
 }

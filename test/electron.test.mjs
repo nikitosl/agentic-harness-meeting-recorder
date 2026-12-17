@@ -406,3 +406,21 @@ test("the menu bar item uses a small template icon that follows the menu bar's c
   assert.match(size, /pixelHeight: 16/);
   rmSync(root, { recursive: true });
 });
+
+test("a refresh request from the Meetings page reads the calendar at once", async () => {
+  const root = recorderRoot("off");
+  const { electron } = fakeElectron();
+  let fetches = 0;
+  const app = startMeetingRecorder({
+    electron, root, timeZone: "UTC",
+    fetchCalendar: async () => { fetches += 1; return calendarNow(); },
+    startRecording: fakeRecording([]),
+    transcribe: async () => {},
+  });
+  await until(() => fetches === 1, "the first read");
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  writeFileSync(join(root, "refresh"), "");
+  await until(() => fetches === 2, "a read right after the request");
+  await app.stop();
+  rmSync(root, { recursive: true });
+});

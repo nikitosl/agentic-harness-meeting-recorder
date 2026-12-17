@@ -13,6 +13,8 @@ rename), so a reader never sees half a file.
   settings.json          UI → recorder: mode and calendar address
   status.json            recorder → UI: calendar and recording status
   upcoming.json          recorder → UI: Zoom meetings of the next 24 hours
+  meeting-rules.json     UI → recorder: the user's choice per meeting series
+  refresh                UI: an empty file asking to read the calendar now
   recorder-state.json    recorder only: meetings already asked about or skipped
   <id>/
     meeting.json         recorder: the calendar event and the recording state
@@ -64,13 +66,40 @@ human-readable `error`). `recording` is `null` when nothing is being recorded.
 An array, oldest first, of Zoom meetings starting in the next 24 hours:
 
 ```json
-[{ "occurrenceId": "planning-uid/2026-12-16T11:00:00.000Z", "title": "Planning",
-   "start": "...", "end": "...", "zoomUrl": "https://zoom.us/j/1",
-   "attendeeCount": 6, "plan": "ask" }]
+[{ "occurrenceId": "planning-uid/2026-12-16T11:00:00.000Z", "uid": "planning-uid",
+   "recurring": true, "title": "Planning", "start": "...", "end": "...",
+   "zoomUrl": "https://zoom.us/j/1", "description": "Agenda",
+   "organizer": { "name": "Ivan", "email": "i@example.com" },
+   "attendees": [{ "name": "Olga", "email": "o@example.com", "status": "accepted" }],
+   "attendeeCount": 6, "rule": null, "plan": "ask" }]
 ```
 
-`plan` is what the recorder will do at the start: `ask`, `record` or `skip`
-(offers are off, or the user skipped this meeting).
+`uid` is the calendar UID; it is the same for every meeting of a series, and
+`recurring` says the meeting is one of a series. `rule` is the user's choice
+for the series from `meeting-rules.json`, or `null`. `plan` is what the
+recorder will do at the start: `ask`, `record`, `skip` (not offered, or
+already asked about) or `hidden` (the user removed it from the list).
+
+## meeting-rules.json
+
+Written by the UI, read by the recorder on every round:
+
+```json
+{ "planning-uid": { "mode": "auto", "title": "Planning" } }
+```
+
+Keys are calendar UIDs, so a choice covers every future meeting of a series.
+`mode` is `ask` (ask at the start), `auto` (record without asking), `skip`
+(neither ask nor record) or `hidden` (as `skip`, and listed apart in the UI;
+`title` lets the UI list hidden meetings that are not coming up). A meeting
+without an entry follows `mode` in `settings.json`. Entries with another mode
+are ignored. The UI replaces the file whole, like `settings.json`.
+
+## refresh
+
+The UI creates this empty file to have the calendar read now instead of at
+the next five-minute refresh. The recorder starts a round when it appears,
+reads the calendar and deletes the file.
 
 ## <id>/meeting.json
 
