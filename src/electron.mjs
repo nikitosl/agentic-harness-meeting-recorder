@@ -5,11 +5,14 @@
  * Electron module in, so this file never imports Electron itself.
  */
 import { execFile as execFileCallback } from "node:child_process";
+import { fileURLToPath } from "node:url";
 import { nextMeeting } from "./scheduler.mjs";
 import { createRecorder } from "./recorder.mjs";
 import { startRecording } from "./helper.mjs";
 import { DEFAULT_ROOT } from "./store.mjs";
 import { transcribeMeeting } from "./transcribe-meeting.mjs";
+
+const TRAY_ICON = fileURLToPath(new URL("../assets/trayTemplate.png", import.meta.url));
 
 /** How often the loop runs. */
 export const TICK_MS = 30_000;
@@ -202,7 +205,11 @@ export function startMeetingRecorder({
       .then(() => recorder.stop())
       .catch((error) => log("stop", error));
 
-  const tray = new Tray(nativeImage.createFromNamedImage("NSTouchBarRecordStartTemplate"));
+  // A template image: macOS draws it in the menu bar's own colors, light or
+  // dark, at menu bar size; the @2x file is picked up for Retina screens.
+  const icon = nativeImage.createFromPath(TRAY_ICON);
+  icon.setTemplateImage(true);
+  const tray = new Tray(icon);
   tray.setToolTip("Agentic Harness Meeting Recorder");
 
   let recorder;
