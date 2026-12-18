@@ -16,6 +16,9 @@ rename), so a reader never sees half a file.
   meeting-rules.json     UI → recorder: the user's choice per meeting series
   refresh                UI: an empty file asking to read the calendar now
   recorder-state.json    recorder only: meetings already asked about or skipped
+  prep/<key>/
+    state.json           UI: project and agent conversation preparing for a meeting
+    brief.json           agent: the brief written before the meeting
   <id>/
     meeting.json         recorder: the calendar event and the recording state
     mic.m4a              recorder: the microphone (the user), AAC
@@ -221,6 +224,42 @@ means the analysis is done.
   with `text` (string, required) and `at` (number, optional: seconds from the
   start of the recording). Tasks may also have `owner` and `due` (strings).
   Readers ignore points without `text` and fields of the wrong type.
+
+## prep/<key>/
+
+Preparing for a meeting before it starts. The recorder never reads or
+writes `prep/`; the UI and the preparing agent share it. `<key>` is the first
+16 hex digits of the SHA-256 of the meeting's `occurrenceId`, which may hold
+`/` and `@` and so cannot name a folder. The same `occurrenceId` is in
+`upcoming.json` before the meeting and in `<id>/meeting.json` once it is
+recorded, so the UI shows the brief in both places.
+
+`state.json`, written by the UI:
+
+```json
+{ "occurrenceId": "planning-uid/2026-12-16T11:00:00.000Z",
+  "project": "/Users/me/code/agentic-harness", "conversationId": "4f1c..." }
+```
+
+- `project` (string): the working directory of the meeting's project; an
+  empty string means the user chose none. A recorded meeting without its own
+  `project` in `state.json` takes this one.
+- `conversationId` (string): the agent conversation writing the brief.
+
+`brief.json`, written by the agent; the UI deletes it before preparing again,
+so its presence means the brief for the latest conversation is done:
+
+```json
+{
+  "context": "Where the project stands, as it bears on the meeting.",
+  "updates": [{ "text": "Night mode merged" }],
+  "questions": [{ "text": "Who checks consent in Meet?", "why": "Open since the last sync" }]
+}
+```
+
+Readers ignore entries without `text` and fields of the wrong type. The
+analysing agent of the recorded meeting reads it too and adds the questions
+the meeting did not settle to `risks`.
 
 ## <id>/stop
 
