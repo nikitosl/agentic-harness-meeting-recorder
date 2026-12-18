@@ -153,6 +153,30 @@ test("the tray menu without a recording says so and offers to record now", () =>
   assert.equal(menu[1].action, "recordNow");
 });
 
+test("the tray menu lists the projects below a line, in their order, to start a new session in", () => {
+  const projects = [
+    { id: "ws:/w/governance-tasks", label: "governance-tasks" },
+    { id: "ws:/w/agentic-harness", label: "agentic-harness" },
+  ];
+  const menu = trayMenu({ recording: null, next: null, projects }, { now: new Date(), t: strings("ru"), timeZone: "UTC" });
+  assert.deepEqual(menu.map((item) => item.label ?? item.type).slice(4), [
+    "separator",
+    "Новая сессия в",
+    "governance-tasks",
+    "agentic-harness",
+  ]);
+  assert.equal(menu[5].enabled, false);
+  assert.deepEqual(menu.slice(6).map((item) => [item.action, item.id]), [
+    ["project", "ws:/w/governance-tasks"],
+    ["project", "ws:/w/agentic-harness"],
+  ]);
+});
+
+test("the tray menu has no projects section without projects", () => {
+  const menu = trayMenu({ recording: null, next: null, projects: [] }, { now: new Date(), t: strings("en"), timeZone: "UTC" });
+  assert.equal(menu.at(-1).label, "Open meetings");
+});
+
 /** A stand-in for the parts of Electron the recorder uses. */
 function fakeElectron({ openExternal = async () => {} } = {}) {
   const calls = { opened: [], menus: 0, destroyed: false, afterDestroy: 0, menu: [] };
@@ -459,6 +483,29 @@ test("Record now in the menu starts a recording titled by its time and says so",
   await until(() => log.includes("start"), "the recording to start");
   await until(() => FakeNotification.all.length === 1, "the Recording notification");
   assert.match(FakeNotification.all[0].options.title, /Meeting \d\d:\d\d/);
+  await app.stop();
+  rmSync(root, { recursive: true });
+});
+
+test("the menu shows the app's projects, refreshes on request, and a click opens one", async () => {
+  const root = recorderRoot("off");
+  const { electron, calls } = fakeElectron();
+  let projects = [{ id: "ws:/w/a", label: "a" }];
+  const opened = [];
+  const app = startMeetingRecorder({
+    electron, root, timeZone: "UTC",
+    fetchCalendar: async () => calendarNow(),
+    startRecording: fakeRecording([]),
+    transcribe: async () => {},
+    projects: () => projects,
+    openProject: (id) => opened.push(id),
+  });
+  await until(() => calls.menu.some((item) => item.label === "a"), "the project item");
+  projects = [{ id: "ws:/w/b", label: "b" }, { id: "ws:/w/a", label: "a" }];
+  app.refreshMenu();
+  assert.deepEqual(calls.menu.slice(-2).map((item) => item.label), ["b", "a"]);
+  calls.menu.at(-2).click();
+  assert.deepEqual(opened, ["ws:/w/b"]);
   await app.stop();
   rmSync(root, { recursive: true });
 });

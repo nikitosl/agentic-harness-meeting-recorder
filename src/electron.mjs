@@ -42,6 +42,7 @@ const RU = {
   recordingNow: (clock) => `● Идёт запись · ${clock}`,
   notRecording: "Запись не идёт",
   recordNow: "Записать сейчас",
+  newSessionIn: "Новая сессия в",
   manualTitle: (time) => `Встреча ${time}`,
   stopRecording: "Остановить запись",
   openMeetings: "Открыть встречи",
@@ -58,6 +59,7 @@ const EN = {
   recordingNow: (clock) => `● Recording · ${clock}`,
   notRecording: "Not recording",
   recordNow: "Record now",
+  newSessionIn: "New session in",
   manualTitle: (time) => `Meeting ${time}`,
   stopRecording: "Stop recording",
   openMeetings: "Open meetings",
@@ -166,7 +168,7 @@ export function checkZoom({ execFile = execFileCallback } = {}) {
 }
 
 /** The tray menu as plain items; `action` names what a click does. */
-export function trayMenu({ recording, next }, { now, t, timeZone }) {
+export function trayMenu({ recording, next, projects = [] }, { now, t, timeZone }) {
   const items = recording
     ? [
         { label: t.recordingNow(clock(now - recording.startedAt)), enabled: false },
@@ -179,20 +181,28 @@ export function trayMenu({ recording, next }, { now, t, timeZone }) {
       ];
   items.push({ type: "separator" }, { label: t.openMeetings, action: "open" });
   if (next) items.push({ label: t.next(next.title, time(next.start, timeZone)), enabled: false });
+  if (projects.length) {
+    items.push({ type: "separator" }, { label: t.newSessionIn, enabled: false });
+    for (const { id, label } of projects) items.push({ label, action: "project", id });
+  }
   return items;
 }
 
 const log = (what, error) => console.error(`meeting recorder: ${what}:`, error?.message ?? error);
 
 /**
- * Start the recorder in the app. `openMeetings` shows the Meetings page.
- * Returns `{ stop, notifications }`: `stop()` ends the loop and any
- * recording and withdraws open notifications; `notifications` are the ones
- * held open.
+ * Start the recorder in the app. `openMeetings` shows the Meetings page;
+ * `projects()` lists the app's projects (`{id, label}`) for the menu and
+ * `openProject(id)` starts a new session in one.
+ * Returns `{ stop, notifications, refreshMenu }`: `stop()` ends the loop and
+ * any recording and withdraws open notifications; `notifications` are the
+ * ones held open; `refreshMenu()` rebuilds the menu.
  */
 export function startMeetingRecorder({
   electron,
   openMeetings = () => {},
+  projects = () => [],
+  openProject = () => {},
   root = DEFAULT_ROOT,
   timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone,
   fetchCalendar = (url) => fetchCalendarText(url),
@@ -231,13 +241,14 @@ export function startMeetingRecorder({
     if (stopped) return;
     const now = new Date();
     const menu = trayMenu(
-      { recording: state.recording, next: nextMeeting(state.meetings, now) },
+      { recording: state.recording, next: nextMeeting(state.meetings, now), projects: projects() },
       { now, t, timeZone },
-    ).map(({ action, ...item }) => ({
+    ).map(({ action, id, ...item }) => ({
       ...item,
       ...(action === "stop" ? { click: stopFromClick } : {}),
       ...(action === "open" ? { click: openMeetings } : {}),
       ...(action === "recordNow" ? { click: recordNowFromClick } : {}),
+      ...(action === "project" ? { click: () => openProject(id) } : {}),
     }));
     tray.setContextMenu(Menu.buildFromTemplate(menu));
     tray.setTitle(state.recording ? clock(now - state.recording.startedAt) : "");
@@ -338,6 +349,8 @@ export function startMeetingRecorder({
 
   return {
     notifications,
+    /** Rebuild the menu, say after the app's projects changed. */
+    refreshMenu: render,
     async stop() {
       stopped = true;
       watcher?.close();
