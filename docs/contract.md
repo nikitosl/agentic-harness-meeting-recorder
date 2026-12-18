@@ -230,7 +230,9 @@ recorder stops, deletes the file and moves the meeting to `transcribing`.
 ## Deleting a meeting
 
 The UI may delete a whole `<id>/` folder when the user deletes the meeting.
-It does so only when `recording.state` is `done` or `failed`: the recorder
-writes into a folder only while the meeting is `recording` or `transcribing`
-(including `recover()` at start-up), never reads a finished one again, and
-`recorder-state.json` keeps the occurrence from being recorded a second time.
+It does so only when `recording.state` is `done` or `failed`. The recorder
+writes into a folder only while the meeting is `recording` or `transcribing`.
+At start-up `recover()` reads every folder's `meeting.json` to find meetings
+it must finish; it skips a folder whose `meeting.json` is missing or cannot
+be read, so a folder deleted meanwhile does no harm. `recorder-state.json`
+keeps the occurrence from being recorded a second time.
