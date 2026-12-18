@@ -17,8 +17,8 @@ rename), so a reader never sees half a file.
   refresh                UI: an empty file asking to read the calendar now
   recorder-state.json    recorder only: meetings already asked about or skipped
   prep/<key>/
-    state.json           UI: project and agent conversation preparing for a meeting
-    brief.json           agent: the brief written before the meeting
+    state.json           UI: project and the current preparation for a meeting
+    brief-<generation>.json  agent: the brief that preparation wrote
   <id>/
     meeting.json         recorder: the calendar event and the recording state
     mic.m4a              recorder: the microphone (the user), AAC
@@ -238,16 +238,23 @@ recorded, so the UI shows the brief in both places.
 
 ```json
 { "occurrenceId": "planning-uid/2026-12-16T11:00:00.000Z",
-  "project": "/Users/me/code/agentic-harness", "conversationId": "4f1c..." }
+  "project": "/Users/me/code/agentic-harness",
+  "generation": "0b6f4c1e-8d2a-4f5b-9c3e-7a1d2e3f4a5b", "conversationId": "4f1c..." }
 ```
 
 - `project` (string): the working directory of the meeting's project; an
   empty string means the user chose none. A recorded meeting without its own
   `project` in `state.json` takes this one.
-- `conversationId` (string): the agent conversation writing the brief.
+- `generation` (string, a lower-case UUID): the current preparation. The UI
+  makes a new one each time it starts preparing and drops it when the project
+  changes; anything else is not read.
+- `conversationId` (string): the agent conversation of that preparation.
+  The UI saves it only while `generation` is still the one it started.
 
-`brief.json`, written by the agent; the UI deletes it before preparing again,
-so its presence means the brief for the latest conversation is done:
+`brief-<generation>.json`, written by the agent of that preparation. Only the
+file of the current `generation` counts, so a brief that an earlier
+preparation writes late is ignored; the UI deletes older ones when it starts
+a new preparation:
 
 ```json
 {
