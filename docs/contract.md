@@ -226,3 +226,11 @@ means the analysis is done.
 
 The UI creates this empty file to stop the recording of that meeting. The
 recorder stops, deletes the file and moves the meeting to `transcribing`.
+
+## Deleting a meeting
+
+The UI may delete a whole `<id>/` folder when the user deletes the meeting.
+It does so only when `recording.state` is `done` or `failed`: the recorder
+writes into a folder only while the meeting is `recording` or `transcribing`
+(including `recover()` at start-up), never reads a finished one again, and
+`recorder-state.json` keeps the occurrence from being recorded a second time.
