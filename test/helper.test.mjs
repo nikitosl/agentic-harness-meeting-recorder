@@ -146,3 +146,18 @@ test("an exit before stop() stays unexpected even if stop() comes before close",
   assert.equal(result.expected, false);
   assert.equal(result.ok, false);
 });
+
+test("live on makes the helper cut chunks into live-chunks, and each chunk reaches onChunk", async () => {
+  const { dir, recording } = run("ok");
+  await recording.started;
+  const chunks = [];
+  const got = new Promise((resolve) => recording.onChunk((chunk) => { chunks.push(chunk); resolve(); }));
+  recording.setLive(true);
+  await got;
+  assert.deepEqual(chunks, [
+    { channel: "system", file: join(dir, "live-chunks", "system-1.wav"), start: 0, end: 3 },
+  ]);
+  recording.setLive(false);
+  await recording.stop();
+  rmSync(dir, { recursive: true });
+});
