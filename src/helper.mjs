@@ -7,7 +7,10 @@
  * {"event":"warning",...}, {"event":"error","message":...},
  * {"event":"stopped","frames":{...},"writeErrors":{...}} — and stops on a
  * "stop" line on stdin or on SIGTERM. It exits 3 when audio could not be
- * written.
+ * written. After "live on" it also cuts each channel at pauses into WAV
+ * chunks in <dir>/live-chunks and reports each one with
+ * {"event":"chunk","channel":"mic"|"system","file":...,"start":s,"end":s},
+ * times in seconds from the start of the recording, until "live off".
  */
 import { spawn as spawnProcess } from "node:child_process";
 import { join } from "node:path";
@@ -49,7 +52,16 @@ export function startRecording({
 }) {
   const child = spawn(
     binary,
-    [...args, "record", "--mic", join(dir, "mic.m4a"), "--system", join(dir, "system.m4a")],
+    [
+      ...args,
+      "record",
+      "--mic",
+      join(dir, "mic.m4a"),
+      "--system",
+      join(dir, "system.m4a"),
+      "--live-dir",
+      join(dir, "live-chunks"),
+    ],
     { env, stdio: ["pipe", "pipe", "pipe"] },
   );
   let stopping = false;
@@ -60,6 +72,7 @@ export function startRecording({
   let stats = {};
   let result = null;
   const exitListeners = [];
+  const chunkListeners = [];
   let resolveExited;
   const exited = new Promise((resolve) => {
     resolveExited = resolve;
@@ -108,6 +121,10 @@ export function startRecording({
         }
         if (message.event === "started") resolve({ channels: message.channels ?? [] });
         if (message.event === "stopped") stats = message;
+        if (message.event === "chunk") {
+          const { channel, file, start, end } = message;
+          for (const listener of chunkListeners) listener({ channel, file, start, end });
+        }
         if (message.event === "error") {
           lastError = String(message.message ?? "");
           reject(new Error(lastError || "The recording helper failed."));
@@ -127,6 +144,14 @@ export function startRecording({
     onExit(listener) {
       if (result) queueMicrotask(() => listener(result));
       else exitListeners.push(listener);
+    },
+    /** `listener({channel, file, start, end})` for each live chunk. */
+    onChunk(listener) {
+      chunkListeners.push(listener);
+    },
+    /** Turn the live chunks on or off. */
+    setLive(on) {
+      if (child.stdin?.writable && !stopping) child.stdin.write(on ? "live on\n" : "live off\n");
     },
     async stop() {
       stopping = true;

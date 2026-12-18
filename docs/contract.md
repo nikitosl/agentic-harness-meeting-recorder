@@ -21,6 +21,9 @@ rename), so a reader never sees half a file.
     mic.m4a              recorder: the microphone (the user), AAC
     system.m4a           recorder: the call audio (everyone else), AAC
     transcript.json      recorder: the merged transcript
+    live                 UI: an empty file while the user wants the live transcript
+    live-transcript.json recorder: the live transcript so far, a draft
+    live-chunks/         recorder only: audio chunks waiting for the speech server
     state.json           UI: project, analysis conversation, backlog items
     analysis.json        agent: decisions, tasks and risks
     stop                 UI: an empty file asking the recorder to stop
@@ -130,7 +133,8 @@ reads the calendar and deletes the file.
     "state": "recording",
     "startedAt": "2026-12-16T08:00:30.000Z",
     "stoppedAt": null,
-    "error": null
+    "error": null,
+    "live": { "state": "listening", "error": null }
   }
 }
 ```
@@ -144,7 +148,10 @@ its title is the start time ("Meeting 14:05"), and `end`, `zoomUrl` and
 `meetingUrl` are `null`.
 
 `recording.state` goes `recording` → `transcribing` → `done`, or ends in
-`failed` with an `error`. Attendee `status` is the iCal PARTSTAT in lower case:
+`failed` with an `error`. `recording.live` is set while the live transcript is
+on: `state` is `listening`, or `paused` with a human-readable `error` when the
+speech server did not answer for the last chunk (the recording goes on). It
+is `null` or missing while the live transcript is off and after the recording. Attendee `status` is the iCal PARTSTAT in lower case:
 `accepted`, `declined`, `tentative` or `needs-action`.
 
 ## <id>/transcript.json
@@ -156,6 +163,23 @@ its title is the start time ("Meeting 14:05"), and `end`, `zoomUrl` and
 
 Times are seconds from the start of the recording. `speaker` is `me` (the
 microphone) or `them` (the call audio).
+
+## <id>/live
+
+The UI creates this empty file to turn the live transcript of the meeting
+being recorded on, and deletes it to turn it off. It is off unless the user
+turns it on, because it keeps the speech server busy during the meeting. The
+recorder looks for the file every second while recording, and deletes it
+when the recording stops.
+
+## <id>/live-transcript.json
+
+The live transcript: the format of `transcript.json`, rewritten whole after
+each chunk while the live transcript is on. The recorder cuts each channel at
+pauses into chunks of at most 15 seconds, so text appears a few seconds after
+it is said. Only what was said while it was on is in it. It is a draft and
+is kept after the recording; `transcript.json`, made from the whole
+recording after it stops, is the transcript.
 
 ## <id>/state.json
 

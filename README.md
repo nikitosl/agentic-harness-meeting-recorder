@@ -16,6 +16,10 @@ which loads it from a sibling checkout.
 - When such a meeting starts, asks whether to record it, or records it at once.
 - Records the microphone and the call audio as two channels, so the transcript
   knows what you said and what others said.
+- While recording, if you turn on Live transcript on the Meetings page, cuts
+  each channel at pauses into short chunks and transcribes them as they come,
+  so the text shows up in the meeting a few seconds after it is said. It is
+  off by default: it keeps the speech server busy for the whole meeting.
 - After the call, transcribes both channels with a local OpenAI-compatible
   speech-to-text server such as whisper.cpp's `whisper-server`.
 
