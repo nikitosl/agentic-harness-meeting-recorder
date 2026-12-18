@@ -5,9 +5,10 @@
  * outside world comes in through `deps`, so the loop is tested with fakes;
  * src/electron.mjs supplies the real notifications, tray and helper.
  */
-import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { meetingsBetween } from "./calendar.mjs";
+import { createLiveTranscript } from "./live.mjs";
 import { OFFER_GRACE_MS, OFFER_LEAD_MS, dueActions } from "./scheduler.mjs";
 import {
   clearRefresh,
@@ -47,6 +48,7 @@ export function createRecorder({
   zoomActive = async () => false,
   startRecording,
   transcribe,
+  createLive = ({ root: rootDir, id }) => createLiveTranscript({ root: rootDir, id }),
   onChange = () => {},
   timeZone,
 }) {
@@ -186,17 +188,23 @@ export function createRecorder({
     );
   }
 
+  /** The UI's live request ends with the recording, however it ended. */
+  const clearLiveRequest = (id) => rmSync(join(root, id, "live"), { force: true });
+
   /** Start recording; true when the helper started and nobody stopped it meanwhile. */
   async function begin(meeting, now) {
     if (current || stopping) return false;
     const { id, dir } = createMeeting(root, meeting, { now, timeZone });
     const recording = startRecording({ dir });
-    const entry = { id, meeting, recording, startedAt: now, zoomSeen: false, quiet: 0 };
+    const live = createLive({ root, id });
+    recording.onChunk?.((chunk) => live.add(chunk));
+    const entry = { id, meeting, recording, live, liveOn: false, startedAt: now, zoomSeen: false, quiet: 0 };
     // Settles once: a stop that comes during startup waits for it.
     entry.ready = Promise.resolve(recording.started).then(
       () => true,
       (error) => {
         if (current === entry) current = null;
+        clearLiveRequest(id);
         updateRecording(root, id, { state: "failed", stoppedAt: now.toISOString(), error: error.message });
         return false;
       },
@@ -205,6 +213,8 @@ export function createRecorder({
     recording.onExit((info) => {
       if (current !== entry || info.expected) return;
       current = null;
+      clearLiveRequest(id);
+      track(live.stop());
       updateRecording(root, id, { state: "failed", stoppedAt: new Date().toISOString(), error: info.error });
       publish(new Date());
     });
@@ -215,13 +225,16 @@ export function createRecorder({
 
   function finish(now) {
     if (!current) return stopping ?? Promise.resolve();
-    const { id, recording, ready } = current;
+    const { id, recording, ready, live } = current;
     current = null;
     clearStop(root, id);
+    clearLiveRequest(id);
     publish(now);
     stopping = (async () => {
-      if (!(await ready)) return;
+      if (!(await ready)) return live.stop();
       const result = await recording.stop();
+      // The live draft is finished before the full transcription starts.
+      await live.stop();
       if (!result.ok) {
         updateRecording(root, id, { state: "failed", stoppedAt: now.toISOString(), error: result.error });
         return;
@@ -338,6 +351,21 @@ export function createRecorder({
       );
     },
 
+    /**
+     * Turn the live transcript of the current recording on or off as the
+     * Meetings page asks: it leaves an empty <id>/live file while it is
+     * wanted. The app calls this every second or so.
+     */
+    async checkLive() {
+      const entry = current;
+      if (!entry || !(await entry.ready) || current !== entry) return;
+      const wanted = existsSync(join(root, entry.id, "live"));
+      if (wanted === entry.liveOn) return;
+      entry.liveOn = wanted;
+      entry.recording.setLive?.(wanted);
+      entry.live.setEnabled(wanted);
+    },
+
     /** Stop the current recording, as from the tray menu. */
     stop: (now = new Date()) => finish(now),
 
@@ -354,7 +382,8 @@ export function createRecorder({
           continue;
         }
         if (meeting.recording?.state !== "recording" && meeting.recording?.state !== "transcribing") continue;
-        updateRecording(root, id, { state: "transcribing" });
+        clearLiveRequest(id);
+        updateRecording(root, id, { state: "transcribing", live: null });
         track(transcribe(root, id));
       }
     },

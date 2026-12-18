@@ -338,8 +338,13 @@ export function startMeetingRecorder({
   } catch (error) {
     log("cannot watch for refresh requests", error);
   }
-  // The timer in the menu bar moves every second while recording.
-  const clockTimer = setInterval(() => state.recording && render(), 1000);
+  // The timer in the menu bar moves every second while recording, and the
+  // Meetings page's Live transcript switch is picked up as fast.
+  const clockTimer = setInterval(() => {
+    if (!state.recording) return;
+    render();
+    recorder.checkLive().catch((error) => log("could not switch the live transcript", error));
+  }, 1000);
   const loop = setInterval(tick, TICK_MS);
   render();
   recorder
