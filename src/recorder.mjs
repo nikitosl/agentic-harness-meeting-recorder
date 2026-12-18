@@ -188,6 +188,9 @@ export function createRecorder({
     );
   }
 
+  /** The UI's live request ends with the recording, however it ended. */
+  const clearLiveRequest = (id) => rmSync(join(root, id, "live"), { force: true });
+
   /** Start recording; true when the helper started and nobody stopped it meanwhile. */
   async function begin(meeting, now) {
     if (current || stopping) return false;
@@ -201,6 +204,7 @@ export function createRecorder({
       () => true,
       (error) => {
         if (current === entry) current = null;
+        clearLiveRequest(id);
         updateRecording(root, id, { state: "failed", stoppedAt: now.toISOString(), error: error.message });
         return false;
       },
@@ -209,6 +213,7 @@ export function createRecorder({
     recording.onExit((info) => {
       if (current !== entry || info.expected) return;
       current = null;
+      clearLiveRequest(id);
       track(live.stop());
       updateRecording(root, id, { state: "failed", stoppedAt: new Date().toISOString(), error: info.error });
       publish(new Date());
@@ -223,7 +228,7 @@ export function createRecorder({
     const { id, recording, ready, live } = current;
     current = null;
     clearStop(root, id);
-    rmSync(join(root, id, "live"), { force: true });
+    clearLiveRequest(id);
     publish(now);
     stopping = (async () => {
       if (!(await ready)) return live.stop();
@@ -377,7 +382,8 @@ export function createRecorder({
           continue;
         }
         if (meeting.recording?.state !== "recording" && meeting.recording?.state !== "transcribing") continue;
-        updateRecording(root, id, { state: "transcribing" });
+        clearLiveRequest(id);
+        updateRecording(root, id, { state: "transcribing", live: null });
         track(transcribe(root, id));
       }
     },
