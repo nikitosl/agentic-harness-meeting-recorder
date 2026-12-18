@@ -1,10 +1,10 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createMeeting } from "../src/store.mjs";
-import { createLiveTranscript } from "../src/live.mjs";
+import { MAX_WAITING, createLiveTranscript } from "../src/live.mjs";
 
 const SYNC = {
   occurrenceId: "sync",
@@ -107,7 +107,7 @@ test("a speech server that does not answer pauses the live transcript until it a
   rmSync(root, { recursive: true });
 });
 
-test("stop waits for the chunk in flight, drops the rest and removes the chunk folder", async () => {
+test("stop cancels the chunk in flight, drops the rest and removes the chunk folder", async () => {
   const { root, dir, chunks, live, chunk, calls } = setup({
     "system-1.wav": [{ start: 0, end: 1, text: "Первый" }],
     "system-2.wav": [{ start: 0, end: 1, text: "Второй" }],
@@ -120,7 +120,7 @@ test("stop waits for the chunk in flight, drops the rest and removes the chunk f
   await live.idle();
 
   assert.deepEqual(calls.map((c) => c.name), ["system-1.wav"]);
-  assert.deepEqual(json(join(dir, "live-transcript.json")).map((s) => s.text), ["Первый"]);
+  assert.equal(existsSync(join(dir, "live-transcript.json")), false, "an answer after stop is not written");
   assert.equal(existsSync(chunks), false);
   assert.equal(json(join(dir, "meeting.json")).recording.live, null);
   rmSync(root, { recursive: true });
@@ -137,5 +137,62 @@ test("turning live off forgets nothing already shown and says it is off", async 
   live.setEnabled(true);
   assert.deepEqual(json(join(dir, "meeting.json")).recording.live, { state: "listening", error: null });
   assert.deepEqual(json(join(dir, "live-transcript.json")).map((s) => s.text), ["Было"]);
+  rmSync(root, { recursive: true });
+});
+
+/** A speech server whose answers wait until the test lets them go; it honours abort. */
+function slowServer() {
+  const pending = [];
+  const fetch = (url, init) =>
+    new Promise((resolve, reject) => {
+      const name = init.body.get("file").name;
+      init.signal?.addEventListener("abort", () => reject(init.signal.reason));
+      pending.push({ name, answer: (text) => resolve(new Response(JSON.stringify({ segments: [{ start: 0, end: 1, text }] }))) });
+    });
+  return { fetch, pending };
+}
+
+function slowSetup() {
+  const root = mkdtempSync(join(tmpdir(), "meetings-"));
+  const { id, dir } = createMeeting(root, SYNC, { now: new Date(), timeZone: "UTC" });
+  const chunks = join(dir, "live-chunks");
+  mkdirSync(chunks);
+  const server = slowServer();
+  const live = createLiveTranscript({ root, id, fetch: server.fetch });
+  const chunk = (n) => {
+    const file = join(chunks, `system-${n}.wav`);
+    writeFileSync(file, "wav");
+    return { channel: "system", file, start: n, end: n + 1 };
+  };
+  return { root, dir, chunks, live, chunk, server };
+}
+
+test("turning live off while a chunk is with the server keeps it off and drops the waiting chunks", async () => {
+  const { root, dir, live, chunk, server } = slowSetup();
+  live.setEnabled(true);
+  live.add(chunk(1));
+  const waiting = chunk(2);
+  live.add(waiting);
+  await new Promise((r) => setImmediate(r));
+  live.setEnabled(false);
+  server.pending[0]?.answer("Поздний ответ");
+  await live.idle();
+  assert.equal(json(join(dir, "meeting.json")).recording.live, null);
+  assert.deepEqual(server.pending.map((p) => p.name), ["system-1.wav"], "the waiting chunk is not sent");
+  assert.equal(existsSync(waiting.file), false);
+  rmSync(root, { recursive: true });
+});
+
+test("a server that hangs does not let chunks pile up, and stop does not wait for it", async () => {
+  const { root, chunks, live, chunk, server } = slowSetup();
+  live.setEnabled(true);
+  for (let n = 1; n <= 10; n += 1) live.add(chunk(n));
+  await new Promise((r) => setImmediate(r));
+  assert.equal(server.pending.length, 1);
+  assert.ok(readdirSync(chunks).length <= 1 + MAX_WAITING, "old waiting chunks are dropped");
+  const startedAt = Date.now();
+  await live.stop();
+  assert.ok(Date.now() - startedAt < 1000, "stop aborts the request in flight");
+  assert.equal(existsSync(chunks), false);
   rmSync(root, { recursive: true });
 });

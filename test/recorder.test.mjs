@@ -734,3 +734,33 @@ test("live chunks from the helper reach the live transcript, which stops before 
   assert.deepEqual(order, ["live-stop", "transcribe"]);
   rmSync(root, { recursive: true });
 });
+
+test("a helper that dies or a crash leaves no live request behind", async () => {
+  const { root, recorder, killHelper, meetingDirs } = setup({ mode: "auto" });
+  await recorder.tick(at("11:00"));
+  await recorder.idle();
+  const [id] = meetingDirs();
+  writeFileSync(join(root, id, "live"), "");
+  await recorder.checkLive();
+  killHelper();
+  await recorder.idle();
+  assert.equal(existsSync(join(root, id, "live")), false);
+  rmSync(root, { recursive: true });
+});
+
+test("after a crash, recovery clears the live transcript of an interrupted meeting", async () => {
+  const { root, recorder, meetingDirs } = setup({ mode: "auto" });
+  await recorder.tick(at("11:00"));
+  await recorder.idle();
+  const [id] = meetingDirs();
+  const path = join(root, id, "meeting.json");
+  const meeting = json(path);
+  writeFileSync(path, JSON.stringify({ ...meeting, recording: { ...meeting.recording, live: { state: "listening", error: null } } }));
+  writeFileSync(join(root, id, "live"), "");
+  const restarted = createRecorder({ root, fetchCalendar: async () => "", ask: async () => "skip", startRecording: () => { throw new Error("unused"); }, transcribe: async () => {}, timeZone: "UTC" });
+  await restarted.recover();
+  await restarted.idle();
+  assert.equal(json(path).recording.live, null);
+  assert.equal(existsSync(join(root, id, "live")), false);
+  rmSync(root, { recursive: true });
+});
