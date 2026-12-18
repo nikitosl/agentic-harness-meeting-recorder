@@ -2,10 +2,14 @@
 // through a Core Audio process tap) and the microphone, each into its own AAC
 // file, until it reads "stop" on stdin or gets SIGTERM/SIGINT.
 //
-//   meeting-recorder-helper record --mic <file.m4a> --system <file.m4a>
+//   meeting-recorder-helper record --mic <file.m4a> --system <file.m4a> [--live-dir <dir>]
 //
 // It prints JSON lines: {"event":"started","channels":["mic","system"]},
-// {"event":"error","message":"..."} and {"event":"stopped"}. A channel that
+// {"event":"error","message":"..."} and {"event":"stopped"}. After a
+// "live on" line on stdin it also cuts each channel at pauses into 16 kHz
+// WAV chunks in --live-dir for the live transcript, and reports each with
+// {"event":"chunk","channel":"mic","file":"...","start":1.5,"end":9.2}
+// (seconds from the start of the recording), until "live off". A channel that
 // cannot start is reported and left out; with neither channel it exits 2,
 // and it exits 3 when audio could not be written to a file.
 //
@@ -16,7 +20,11 @@ import AVFoundation
 import CoreAudio
 import Foundation
 
+let emitLock = NSLock()
+
 func emit(_ fields: [String: Any]) {
+    emitLock.lock()
+    defer { emitLock.unlock() }
     if let data = try? JSONSerialization.data(withJSONObject: fields),
        let line = String(data: data, encoding: .utf8) {
         print(line)
@@ -60,8 +68,141 @@ func defaultOutputDeviceUID() throws -> String {
     return value as String
 }
 
+/// Cuts one channel into chunks of speech for the live transcript. Audio
+/// comes in on the channel's recording thread; it is converted to 16 kHz mono
+/// and a chunk ends at a pause, or after `maxSeconds` without one. Chunks
+/// with too little sound are dropped, so silence never reaches Whisper.
+final class LiveChunker {
+    static let rate = 16_000.0
+    static let maxSeconds = 15.0
+    static let minSeconds = 2.0
+    static let pauseSeconds = 0.6
+    static let minSpeechSeconds = 0.3
+    /// RMS of a block above which it counts as sound (about -42 dBFS).
+    static let speechLevel: Float = 0.008
+
+    private let channel: String
+    private let dir: URL?
+    private let lock = NSLock()
+    private var on = false
+    private var converter: AVAudioConverter?
+    private let format = AVAudioFormat(
+        commonFormat: .pcmFormatFloat32, sampleRate: LiveChunker.rate, channels: 1, interleaved: false)!
+    private let writer = DispatchQueue(label: "live-chunks")
+    /// Seconds of the channel recorded so far, live or not.
+    private var position = 0.0
+    private var samples: [Float] = []
+    private var chunkStart = 0.0
+    private var speech = 0.0
+    private var quiet = 0.0
+    private var count = 0
+
+    init(channel: String, dir: URL?) {
+        self.channel = channel
+        self.dir = dir
+    }
+
+    var enabled: Bool {
+        get { lock.lock(); defer { lock.unlock() }; return on }
+        set { lock.lock(); on = newValue; lock.unlock() }
+    }
+
+    func process(_ buffer: AVAudioPCMBuffer) {
+        let seconds = Double(buffer.frameLength) / buffer.format.sampleRate
+        defer { position += seconds }
+        guard dir != nil, enabled else {
+            samples.removeAll(keepingCapacity: true)
+            speech = 0
+            quiet = 0
+            return
+        }
+        if converter == nil || converter?.inputFormat != buffer.format {
+            converter = AVAudioConverter(from: buffer.format, to: format)
+            converter?.downmix = true
+        }
+        guard let converter,
+              let out = AVAudioPCMBuffer(
+                pcmFormat: format,
+                frameCapacity: AVAudioFrameCount(Double(buffer.frameLength) * LiveChunker.rate / buffer.format.sampleRate) + 64)
+        else { return }
+        var fed = false
+        var error: NSError?
+        converter.convert(to: out, error: &error) { _, status in
+            if fed { status.pointee = .noDataNow; return nil }
+            fed = true
+            status.pointee = .haveData
+            return buffer
+        }
+        guard error == nil, let data = out.floatChannelData, out.frameLength > 0 else { return }
+        let block = Array(UnsafeBufferPointer(start: data[0], count: Int(out.frameLength)))
+        let rms = (block.reduce(0) { $0 + $1 * $1 } / Float(block.count)).squareRoot()
+        let loud = rms >= LiveChunker.speechLevel
+
+        if samples.isEmpty { chunkStart = position }
+        samples.append(contentsOf: block)
+        if loud {
+            speech += seconds
+            quiet = 0
+        } else {
+            quiet += seconds
+        }
+        // Before any speech, keep only the last moment of quiet.
+        if speech == 0 {
+            let keep = Int(LiveChunker.pauseSeconds * LiveChunker.rate)
+            if samples.count > keep {
+                samples.removeFirst(samples.count - keep)
+                chunkStart = position + seconds - Double(keep) / LiveChunker.rate
+            }
+            return
+        }
+        let length = Double(samples.count) / LiveChunker.rate
+        if length >= LiveChunker.maxSeconds
+            || (quiet >= LiveChunker.pauseSeconds && length >= LiveChunker.minSeconds) {
+            cut()
+        }
+    }
+
+    private func cut() {
+        let chunk = samples
+        let start = chunkStart
+        let end = start + Double(chunk.count) / LiveChunker.rate
+        let enough = speech >= LiveChunker.minSpeechSeconds
+        samples.removeAll(keepingCapacity: true)
+        speech = 0
+        quiet = 0
+        guard enough, let dir else { return }
+        count += 1
+        let url = dir.appendingPathComponent("\(channel)-\(count).wav")
+        let channel = self.channel
+        let format = self.format
+        writer.async {
+            do {
+                try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+                guard let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(chunk.count))
+                else { return }
+                buffer.frameLength = AVAudioFrameCount(chunk.count)
+                chunk.withUnsafeBufferPointer { buffer.floatChannelData![0].update(from: $0.baseAddress!, count: chunk.count) }
+                let file = try AVAudioFile(
+                    forWriting: url,
+                    settings: [
+                        AVFormatIDKey: kAudioFormatLinearPCM, AVSampleRateKey: LiveChunker.rate,
+                        AVNumberOfChannelsKey: 1, AVLinearPCMBitDepthKey: 16, AVLinearPCMIsFloatKey: false,
+                    ],
+                    commonFormat: .pcmFormatFloat32, interleaved: false)
+                try file.write(from: buffer)
+            } catch {
+                emit(["event": "warning", "channel": channel, "message": "Live chunk not written: \(error)"])
+                return
+            }
+            emit(["event": "chunk", "channel": channel, "file": url.path, "start": start, "end": end])
+        }
+    }
+}
+
 /// Everything the Mac plays, through a private process tap on an aggregate device.
 final class CallAudioRecorder {
+    let live: LiveChunker
+    init(live: LiveChunker) { self.live = live }
     private(set) var frames: Int64 = 0
     private(set) var writeErrors = 0
     private var tapID = AudioObjectID(kAudioObjectUnknown)
@@ -119,6 +260,7 @@ final class CallAudioRecorder {
                 } catch {
                     self.writeErrors += 1
                 }
+                self.live.process(buffer)
             },
             "Attaching to the recording device")
         try check(AudioDeviceStart(deviceID, procID), "Starting the system audio recording")
@@ -137,6 +279,8 @@ final class CallAudioRecorder {
 
 /// The default microphone.
 final class MicrophoneRecorder {
+    let live: LiveChunker
+    init(live: LiveChunker) { self.live = live }
     private(set) var frames: Int64 = 0
     private(set) var writeErrors = 0
     private let engine = AVAudioEngine()
@@ -157,6 +301,7 @@ final class MicrophoneRecorder {
             } catch {
                 self.writeErrors += 1
             }
+            self.live.process(buffer)
         }
         try engine.start()
     }
@@ -177,12 +322,13 @@ let args = Array(CommandLine.arguments.dropFirst())
 guard args.first == "record", let micPath = option("--mic", in: args),
       let systemPath = option("--system", in: args)
 else {
-    FileHandle.standardError.write("usage: meeting-recorder-helper record --mic <file> --system <file>\n".data(using: .utf8)!)
+    FileHandle.standardError.write("usage: meeting-recorder-helper record --mic <file> --system <file> [--live-dir <dir>]\n".data(using: .utf8)!)
     exit(64)
 }
 
-let call = CallAudioRecorder()
-let mic = MicrophoneRecorder()
+let liveDir = option("--live-dir", in: args).map { URL(fileURLWithPath: $0) }
+let call = CallAudioRecorder(live: LiveChunker(channel: "system", dir: liveDir))
+let mic = MicrophoneRecorder(live: LiveChunker(channel: "mic", dir: liveDir))
 var channels: [String] = []
 do {
     try call.start(writingTo: URL(fileURLWithPath: systemPath))
@@ -229,7 +375,12 @@ let signals = [SIGTERM, SIGINT].map { number -> DispatchSourceSignal in
 }
 DispatchQueue.global().async {
     while let line = readLine() {
-        if line.trimmingCharacters(in: .whitespaces) == "stop" { break }
+        let command = line.trimmingCharacters(in: .whitespaces)
+        if command == "stop" { break }
+        if command == "live on" || command == "live off" {
+            call.live.enabled = command == "live on"
+            mic.live.enabled = command == "live on"
+        }
     }
     // "stop", or stdin closed because the app went away.
     DispatchQueue.main.async { finish() }

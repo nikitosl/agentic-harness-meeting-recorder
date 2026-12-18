@@ -48,8 +48,12 @@ function setup({
     zoomActive: zoomActive ?? (async () => zoom),
     startRecording: ({ dir }) => {
       log.push(["start", dir]);
+      let chunkListener = null;
       const recording = {
         started: started(),
+        onChunk: (listener) => { chunkListener = listener; },
+        setLive: (on) => log.push(["helper-live", on]),
+        chunk: (chunk) => chunkListener?.(chunk),
         onExit: (listener) => { helperExit = listener; },
         stop: async () => {
           await stopGate();
@@ -62,6 +66,11 @@ function setup({
       return recording;
     },
     transcribe: async (rootDir, id) => log.push(["transcribe", id]),
+    createLive: ({ id }) => ({
+      add: (chunk) => log.push(["live-chunk", id, chunk.file]),
+      setEnabled: (on) => log.push(["live-enabled", on]),
+      stop: async () => log.push(["live-stop", id]),
+    }),
     onChange: (state) => log.push(["state", state.recording?.title ?? null]),
     timeZone: "UTC",
   };
@@ -71,6 +80,7 @@ function setup({
     setZoom: (value) => { zoom = value; },
     setSettings: (settings) => writeFileSync(join(root, "settings.json"), JSON.stringify(settings)),
     killHelper: () => helperExit?.({ ok: false, error: "The recording helper stopped unexpectedly (code 1).", expected: false }),
+    recordings,
     meetingDirs: () => readdirSync(root).filter((name) => /^\d{8}-/.test(name)),
   };
 }
@@ -685,5 +695,42 @@ test("Record now does nothing while a recording runs", async () => {
   await recorder.idle();
   assert.equal(await recorder.recordNow(at("11:05"), "Meeting 11:05"), false);
   assert.equal(meetingDirs().length, 1);
+  rmSync(root, { recursive: true });
+});
+
+test("live transcript turns on when the UI leaves a live file, and off when it is removed", async () => {
+  const { root, log, recorder, meetingDirs } = setup({ mode: "auto" });
+  await recorder.checkLive();
+  assert.equal(log.filter(([e]) => e.includes("live")).length, 0, "nothing to do without a recording");
+  await recorder.tick(at("11:00"));
+  await recorder.idle();
+  const [id] = meetingDirs();
+  await recorder.checkLive();
+  assert.equal(log.filter(([e]) => e.includes("live")).length, 0, "off by default");
+
+  writeFileSync(join(root, id, "live"), "");
+  await recorder.checkLive();
+  await recorder.checkLive();
+  assert.deepEqual(log.filter(([e]) => e.includes("live")), [["helper-live", true], ["live-enabled", true]]);
+
+  rmSync(join(root, id, "live"));
+  await recorder.checkLive();
+  assert.deepEqual(log.filter(([e]) => e.includes("live")).slice(2), [["helper-live", false], ["live-enabled", false]]);
+  rmSync(root, { recursive: true });
+});
+
+test("live chunks from the helper reach the live transcript, which stops before the full transcription", async () => {
+  const { root, log, recorder, recordings, meetingDirs } = setup({ mode: "auto" });
+  await recorder.tick(at("11:00"));
+  await recorder.idle();
+  const [id] = meetingDirs();
+  recordings[0].chunk({ channel: "mic", file: "/x/mic-1.wav", start: 0, end: 3 });
+  assert.deepEqual(log.find(([e]) => e === "live-chunk"), ["live-chunk", id, "/x/mic-1.wav"]);
+
+  writeFileSync(join(root, id, "stop"), "");
+  await recorder.tick(at("11:10"));
+  await recorder.idle();
+  const order = log.filter(([e]) => e === "live-stop" || e === "transcribe").map(([e]) => e);
+  assert.deepEqual(order, ["live-stop", "transcribe"]);
   rmSync(root, { recursive: true });
 });

@@ -33,7 +33,12 @@ if (mode === "close-stdin") {
   process.on("SIGTERM", stop);
   setInterval(() => {}, 1000);
 } else if (mode !== "ignore-stop") {
-  process.stdin.on("data", (data) => { if (String(data).includes("stop")) stop(); });
+  process.stdin.on("data", (data) => {
+    if (String(data).includes("live on")) {
+      say({ event: "chunk", channel: "system", file: `${args["live-dir"]}/system-1.wav`, start: 0, end: 3 });
+    }
+    if (String(data).includes("stop")) stop();
+  });
   process.on("SIGTERM", stop);
 } else {
   process.on("SIGTERM", () => {});
