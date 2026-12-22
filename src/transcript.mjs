@@ -51,7 +51,7 @@ function isEcho(mic, call) {
 }
 
 /** Sounds that say nothing on their own; Whisper also hears them in silence. */
-const SOUND = /^(м+(-м+)*|мхм|хм+|угу|уху|ага|а+|э+|и)$/i;
+const SOUND = /^(м+(-м+)*|мхм|хм+|угу|уху|ага|аа+|э+)$/i;
 
 const words = (text) => text.toLowerCase().match(/[\p{L}\p{N}]+(-[\p{L}\p{N}]+)*/gu) ?? [];
 
@@ -66,7 +66,7 @@ const isSpeech = (segment) => {
 
 /** "да да да да" becomes "да": Whisper loops on one word. */
 const collapseRepeats = (text) =>
-  text.replace(/(?<![\p{L}\p{N}])([\p{L}\p{N}]+)(?:[\s,.!?…]+\1(?![\p{L}\p{N}-])){2,}/giu, "$1");
+  text.replace(/(?<![\p{L}\p{N}])([\p{L}\p{N}]+)(?:[\s,.!?…;:—–-]+\1(?![\p{L}\p{N}])){2,}/giu, "$1");
 
 /** A phrase repeated segment after segment is Whisper looping, not the speaker. */
 const repeatsPrevious = (segment, i, all) =>

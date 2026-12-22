@@ -374,6 +374,8 @@ final class MicrophoneRecorder {
     private let restarts = DispatchQueue(label: "microphone-restarts")
     /// When the last buffer arrived, to measure a gap after a restart.
     private var lastBufferAt: Date?
+    /// Counts device changes; a retry left over from an earlier one stops.
+    private var changes = 0
 
     func start(writingTo url: URL) throws {
         let format = engine.inputNode.outputFormat(forBus: 0)
@@ -422,20 +424,28 @@ final class MicrophoneRecorder {
         engine.stop()
     }
 
+    private func restart() {
+        restarts.async {
+            self.changes += 1
+            self.relisten(change: self.changes, attempt: 1)
+        }
+    }
+
     /// A device that is still switching can refuse to start; it is tried
     /// again every half second for a while, then on the next device change.
-    private func restart(attempt: Int = 1) {
-        restarts.asyncAfter(deadline: .now() + (attempt == 1 ? 0 : 0.5)) {
-            guard self.file != nil else { return }
-            self.detach()
-            self.engine = AVAudioEngine()
-            do {
-                try self.listen()
-            } catch where attempt < 10 {
-                self.restart(attempt: attempt + 1)
-            } catch {
-                emit(["event": "warning", "channel": "mic", "message": "Microphone not restarted: \(error)"])
+    /// Runs on `restarts`.
+    private func relisten(change: Int, attempt: Int) {
+        guard change == changes, file != nil else { return }
+        detach()
+        engine = AVAudioEngine()
+        do {
+            try listen()
+        } catch where attempt < 10 {
+            restarts.asyncAfter(deadline: .now() + 0.5) {
+                self.relisten(change: change, attempt: attempt + 1)
             }
+        } catch {
+            emit(["event": "warning", "channel": "mic", "message": "Microphone not restarted: \(error)"])
         }
     }
 

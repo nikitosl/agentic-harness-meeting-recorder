@@ -70,6 +70,16 @@ test("drops segments made only of sounds like «угу» or «м-м»", () => {
   assert.deepEqual(merged.map((s) => s.text), ["Да", "Ага, понял"]);
 });
 
+test("keeps short questions like «И?» and «А?»", () => {
+  const merged = mergeChannels([seg(0, 1, "И?"), seg(2, 3, "А?"), seg(4, 5, "Ааа.")], []);
+  assert.deepEqual(merged.map((s) => s.text), ["И?", "А?"]);
+});
+
+test("collapses repeats joined by hyphens and dashes", () => {
+  const merged = mergeChannels([seg(0, 1, "да-да-да, понял"), seg(2, 3, "так — так — так; всё")], []);
+  assert.deepEqual(merged.map((s) => s.text), ["да, понял", "так; всё"]);
+});
+
 test("collapses a word Whisper repeats three or more times in a row", () => {
   const merged = mergeChannels(
     [seg(0, 5, "да да да да да да и там"), seg(6, 8, "Нет-нет, всё. Всё. Всё. Готово")],
