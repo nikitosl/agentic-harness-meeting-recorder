@@ -62,6 +62,38 @@ test("drops empty segments and Whisper's phrases made up on silence", () => {
   assert.deepEqual(merged.map((s) => s.text), ["Привет"]);
 });
 
+test("drops segments made only of sounds like «угу» or «м-м»", () => {
+  const merged = mergeChannels(
+    [seg(0, 13, "уху"), seg(13, 15, "М-м-м, м-м."), seg(15, 16, "Угу."), seg(16, 17, "мхм мхм"), seg(17, 18, "Да")],
+    [seg(20, 21, "Ага."), seg(21, 23, "Ага, понял")],
+  );
+  assert.deepEqual(merged.map((s) => s.text), ["Да", "Ага, понял"]);
+});
+
+test("collapses a word Whisper repeats three or more times in a row", () => {
+  const merged = mergeChannels(
+    [seg(0, 5, "да да да да да да и там"), seg(6, 8, "Нет-нет, всё. Всё. Всё. Готово")],
+    [seg(10, 12, "Да, да, хорошо")],
+  );
+  assert.deepEqual(merged.map((s) => s.text), ["да и там", "Нет-нет, всё. Готово", "Да, да, хорошо"]);
+});
+
+test("drops a segment that repeats the speaker's previous one word for word", () => {
+  const merged = mergeChannels(
+    [seg(0, 1, "Извините."), seg(1, 2, "Извините."), seg(2, 3, "извините"), seg(5, 6, "Понял.")],
+    [seg(10, 11, "А ее тема открыта?"), seg(11, 12, "А ее тема открыта?"), seg(13, 14, "Да.")],
+  );
+  assert.deepEqual(
+    merged.map((s) => [s.speaker, s.text]),
+    [
+      ["me", "Извините."],
+      ["me", "Понял."],
+      ["them", "А ее тема открыта?"],
+      ["them", "Да."],
+    ],
+  );
+});
+
 test("transcribeFile asks the speech server for timed segments", async () => {
   const calls = [];
   const fetch = async (url, init) => {

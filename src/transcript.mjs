@@ -50,15 +50,33 @@ function isEcho(mic, call) {
   );
 }
 
+/** Sounds that say nothing on their own; Whisper also hears them in silence. */
+const SOUND = /^(м+(-м+)*|мхм|хм+|угу|уху|ага|а+|э+|и)$/i;
+
+const words = (text) => text.toLowerCase().match(/[\p{L}\p{N}]+(-[\p{L}\p{N}]+)*/gu) ?? [];
+
 const isSpeech = (segment) => {
-  const text = segment.text.trim();
-  return text !== "" && !HALLUCINATIONS.some((re) => re.test(text));
+  const text = segment.text;
+  return (
+    text !== "" &&
+    !HALLUCINATIONS.some((re) => re.test(text)) &&
+    !words(text).every((w) => SOUND.test(w))
+  );
 };
+
+/** "да да да да" becomes "да": Whisper loops on one word. */
+const collapseRepeats = (text) =>
+  text.replace(/(?<![\p{L}\p{N}])([\p{L}\p{N}]+)(?:[\s,.!?…]+\1(?![\p{L}\p{N}-])){2,}/giu, "$1");
+
+/** A phrase repeated segment after segment is Whisper looping, not the speaker. */
+const repeatsPrevious = (segment, i, all) =>
+  i > 0 && words(segment.text).join(" ") === words(all[i - 1].text).join(" ");
 
 const clean = (segments) =>
   segments
-    .map((s) => ({ ...s, text: String(s.text ?? "").trim() }))
-    .filter(isSpeech);
+    .map((s) => ({ ...s, text: collapseRepeats(String(s.text ?? "").trim()) }))
+    .filter(isSpeech)
+    .filter((s, i, all) => !repeatsPrevious(s, i, all));
 
 /** One time-ordered transcript of the microphone (me) and call audio (them). */
 export function mergeChannels(mic, call) {
