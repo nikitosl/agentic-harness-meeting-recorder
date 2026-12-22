@@ -50,6 +50,67 @@ func aacSettings(_ format: AVAudioFormat) -> [String: Any] {
     ]
 }
 
+/// One channel's AAC file. Its format is fixed when it opens, but the device
+/// can change rate or channels during a recording (AirPods switch to 24 kHz
+/// for a call), so audio in any other format is converted before writing.
+final class ChannelFile {
+    private let file: AVAudioFile
+    private var converter: AVAudioConverter?
+
+    init(url: URL, format: AVAudioFormat) throws {
+        file = try AVAudioFile(
+            forWriting: url, settings: aacSettings(format),
+            commonFormat: format.commonFormat, interleaved: format.isInterleaved)
+    }
+
+    func write(_ buffer: AVAudioPCMBuffer) throws {
+        if buffer.format == file.processingFormat {
+            try file.write(from: buffer)
+            return
+        }
+        if converter == nil || converter?.inputFormat != buffer.format {
+            converter = AVAudioConverter(from: buffer.format, to: file.processingFormat)
+        }
+        let ratio = file.processingFormat.sampleRate / buffer.format.sampleRate
+        guard let converter,
+              let out = AVAudioPCMBuffer(
+                pcmFormat: file.processingFormat,
+                frameCapacity: AVAudioFrameCount(Double(buffer.frameLength) * ratio) + 64)
+        else { throw HelperError(description: "Cannot convert \(buffer.format) for writing") }
+        var fed = false
+        var error: NSError?
+        converter.convert(to: out, error: &error) { _, status in
+            if fed { status.pointee = .noDataNow; return nil }
+            fed = true
+            status.pointee = .haveData
+            return buffer
+        }
+        if let error { throw error }
+        if out.frameLength > 0 { try file.write(from: out) }
+    }
+
+    /// Silence for audio the device did not deliver, so the channel stays in
+    /// step with the other one.
+    func writeSilence(seconds: Double) throws {
+        let frames = AVAudioFrameCount(seconds * file.processingFormat.sampleRate)
+        guard frames > 0, let silence = AVAudioPCMBuffer(pcmFormat: file.processingFormat, frameCapacity: frames)
+        else { return }
+        silence.frameLength = frames  // a new buffer is zeroed
+        try file.write(from: silence)
+    }
+}
+
+func nominalSampleRate(_ device: AudioObjectID) -> Double? {
+    var address = AudioObjectPropertyAddress(
+        mSelector: kAudioDevicePropertyNominalSampleRate,
+        mScope: kAudioObjectPropertyScopeGlobal,
+        mElement: kAudioObjectPropertyElementMain)
+    var rate = Float64(0)
+    var size = UInt32(MemoryLayout<Float64>.size)
+    let status = AudioObjectGetPropertyData(device, &address, 0, nil, &size, &rate)
+    return status == noErr && rate > 0 ? rate : nil
+}
+
 func defaultOutputDeviceUID() throws -> String {
     var address = AudioObjectPropertyAddress(
         mSelector: kAudioHardwarePropertyDefaultSystemOutputDevice,
@@ -105,6 +166,14 @@ final class LiveChunker {
     var enabled: Bool {
         get { lock.lock(); defer { lock.unlock() }; return on }
         set { lock.lock(); on = newValue; lock.unlock() }
+    }
+
+    /// Audio the device did not deliver: time moves on, the chunk is dropped.
+    func skip(seconds: Double) {
+        position += seconds
+        samples.removeAll(keepingCapacity: true)
+        speech = 0
+        quiet = 0
     }
 
     func process(_ buffer: AVAudioPCMBuffer) {
@@ -208,8 +277,15 @@ final class CallAudioRecorder {
     private var tapID = AudioObjectID(kAudioObjectUnknown)
     private var deviceID = AudioObjectID(kAudioObjectUnknown)
     private var procID: AudioDeviceIOProcID?
-    private var file: AVAudioFile?
+    private var file: ChannelFile?
     private let queue = DispatchQueue(label: "call-audio")
+
+    /// The tap's format at another sample rate.
+    private static func format(_ tap: AudioStreamBasicDescription, rate: Double) -> AVAudioFormat? {
+        var stream = tap
+        stream.mSampleRate = rate
+        return AVAudioFormat(streamDescription: &stream)
+    }
 
     func start(writingTo url: URL) throws {
         let description = CATapDescription(stereoGlobalTapButExcludeProcesses: [])
@@ -225,10 +301,6 @@ final class CallAudioRecorder {
         var stream = AudioStreamBasicDescription()
         var size = UInt32(MemoryLayout<AudioStreamBasicDescription>.size)
         try check(AudioObjectGetPropertyData(tapID, &address, 0, nil, &size, &stream), "Reading the tap format")
-        guard let format = AVAudioFormat(streamDescription: &stream) else {
-            throw HelperError(description: "Unsupported tap format")
-        }
-
         let outputUID = try defaultOutputDeviceUID()
         let aggregate: [String: Any] = [
             kAudioAggregateDeviceNameKey: "Agentic Harness Meeting Recorder",
@@ -246,16 +318,26 @@ final class CallAudioRecorder {
             AudioHardwareCreateAggregateDevice(aggregate as CFDictionary, &deviceID),
             "Creating the recording device")
 
-        file = try AVAudioFile(
-            forWriting: url, settings: aacSettings(format),
-            commonFormat: format.commonFormat, interleaved: format.isInterleaved)
+        // The tap reports 48 kHz, but the device delivers its audio at the
+        // output device's rate (44.1 kHz speakers, 24 kHz AirPods in a call),
+        // which can change during the recording; it is read for every buffer.
+        let tap = stream
+        guard var format = Self.format(tap, rate: nominalSampleRate(deviceID) ?? tap.mSampleRate) else {
+            throw HelperError(description: "Unsupported tap format")
+        }
+        file = try ChannelFile(url: url, format: format)
+        let device = deviceID
         try check(
             AudioDeviceCreateIOProcIDWithBlock(&procID, deviceID, queue) { [weak self] _, input, _, _, _ in
+                if let rate = nominalSampleRate(device), rate != format.sampleRate,
+                   let changed = Self.format(tap, rate: rate) {
+                    format = changed
+                }
                 guard let self, let file = self.file,
                       let buffer = AVAudioPCMBuffer(pcmFormat: format, bufferListNoCopy: input, deallocator: nil)
                 else { return }
                 do {
-                    try file.write(from: buffer)
+                    try file.write(buffer)
                     self.frames += Int64(buffer.frameLength)
                 } catch {
                     self.writeErrors += 1
@@ -277,26 +359,53 @@ final class CallAudioRecorder {
     }
 }
 
-/// The default microphone.
+/// The default microphone. AVAudioEngine stops when the input device changes
+/// or its rate (headphones connected, a call app switching the microphone);
+/// the recorder then listens through a new engine, which picks up the new
+/// format, and fills the gap with silence.
 final class MicrophoneRecorder {
     let live: LiveChunker
     init(live: LiveChunker) { self.live = live }
     private(set) var frames: Int64 = 0
     private(set) var writeErrors = 0
-    private let engine = AVAudioEngine()
-    private var file: AVAudioFile?
+    private var engine = AVAudioEngine()
+    private var file: ChannelFile?
+    private var observer: NSObjectProtocol?
+    private let restarts = DispatchQueue(label: "microphone-restarts")
+    /// When the last buffer arrived, to measure a gap after a restart.
+    private var lastBufferAt: Date?
 
     func start(writingTo url: URL) throws {
-        let input = engine.inputNode
-        let format = input.outputFormat(forBus: 0)
+        let format = engine.inputNode.outputFormat(forBus: 0)
         guard format.channelCount > 0 else { throw HelperError(description: "No microphone") }
-        file = try AVAudioFile(
-            forWriting: url, settings: aacSettings(format),
-            commonFormat: format.commonFormat, interleaved: format.isInterleaved)
-        input.installTap(onBus: 0, bufferSize: 4096, format: format) { [weak self] buffer, _ in
+        file = try ChannelFile(url: url, format: format)
+        try listen()
+    }
+
+    private func listen() throws {
+        let input = engine.inputNode
+        guard input.inputFormat(forBus: 0).channelCount > 0 else { throw HelperError(description: "No microphone") }
+        var resumed = lastBufferAt != nil
+        observer = NotificationCenter.default.addObserver(
+            forName: .AVAudioEngineConfigurationChange, object: engine, queue: nil
+        ) { [weak self] _ in self?.restart() }
+        // No format: right after a device change the node's output format is
+        // stale, and a tap in that format throws; buffers come in whatever the
+        // device delivers and ChannelFile converts them.
+        input.installTap(onBus: 0, bufferSize: 4096, format: nil) { [weak self] buffer, _ in
             guard let self, let file = self.file else { return }
+            let now = Date()
+            if resumed, let last = self.lastBufferAt {
+                resumed = false
+                let gap = now.timeIntervalSince(last) - Double(buffer.frameLength) / buffer.format.sampleRate
+                if gap > 0.05 {
+                    do { try file.writeSilence(seconds: gap) } catch { self.writeErrors += 1 }
+                    self.live.skip(seconds: gap)
+                }
+            }
+            self.lastBufferAt = now
             do {
-                try file.write(from: buffer)
+                try file.write(buffer)
                 self.frames += Int64(buffer.frameLength)
             } catch {
                 self.writeErrors += 1
@@ -306,10 +415,35 @@ final class MicrophoneRecorder {
         try engine.start()
     }
 
-    func stop() {
+    private func detach() {
+        if let observer { NotificationCenter.default.removeObserver(observer) }
+        observer = nil
         engine.inputNode.removeTap(onBus: 0)
         engine.stop()
-        file = nil
+    }
+
+    /// A device that is still switching can refuse to start; it is tried
+    /// again every half second for a while, then on the next device change.
+    private func restart(attempt: Int = 1) {
+        restarts.asyncAfter(deadline: .now() + (attempt == 1 ? 0 : 0.5)) {
+            guard self.file != nil else { return }
+            self.detach()
+            self.engine = AVAudioEngine()
+            do {
+                try self.listen()
+            } catch where attempt < 10 {
+                self.restart(attempt: attempt + 1)
+            } catch {
+                emit(["event": "warning", "channel": "mic", "message": "Microphone not restarted: \(error)"])
+            }
+        }
+    }
+
+    func stop() {
+        restarts.sync {
+            detach()
+            file = nil
+        }
     }
 }
 
