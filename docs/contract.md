@@ -191,19 +191,23 @@ optional; a missing or unreadable file means `{}`.
 
 ```json
 {
-  "project": "/Users/me/code/agentic-harness",
+  "projectId": "357c5e56-50ec-499f-8d25-14f6eb316fcf",
   "analysisConversationId": "4f1c...",
-  "backlog": [{ "text": "Import meetings", "project": "/Users/me/code/agentic-harness", "itemId": "b6a1..." }]
+  "subtasks": [{ "text": "Import meetings", "projectId": "357c5e56-...", "subtaskId": "b6a1..." }]
 }
 ```
 
-- `project` (string): the working directory of the project the meeting
-  belongs to. An empty string means the user chose no project; a missing
-  field means none was chosen and the UI may guess one from the title.
+- `projectId` (string): the id of the project the meeting belongs to, in
+  `~/.agentic-harness/projects/projects.json`. An empty string means the user
+  chose no project; a missing field means none was chosen and the UI may
+  guess one from the title.
 - `analysisConversationId` (string): the agent conversation analysing it.
-- `backlog` (array): backlog items made from the meeting. `text` is the
-  analysis task or transcript quote the item came from, `project` the
-  working directory whose `.agent/backlog.json` holds it, `itemId` its id.
+- `subtasks` (array): project subtasks made from the meeting. `text` is the
+  analysis task or transcript quote the subtask came from, `projectId` the
+  project holding it, `subtaskId` its id.
+- `project` and `backlog` were written by older versions (a working
+  directory and backlog items in its `.agent/backlog.json`); the UI keeps
+  them but no longer reads them.
 
 ## <id>/analysis.json
 
@@ -238,13 +242,13 @@ recorded, so the UI shows the brief in both places.
 
 ```json
 { "occurrenceId": "planning-uid/2026-12-16T11:00:00.000Z",
-  "project": "/Users/me/code/agentic-harness",
+  "projectId": "357c5e56-50ec-499f-8d25-14f6eb316fcf",
   "generation": "0b6f4c1e-8d2a-4f5b-9c3e-7a1d2e3f4a5b", "conversationId": "4f1c..." }
 ```
 
-- `project` (string): the working directory of the meeting's project; an
-  empty string means the user chose none. A recorded meeting without its own
-  `project` in `state.json` takes this one.
+- `projectId` (string): the id of the meeting's project in `projects.json`;
+  an empty string means the user chose none. A recorded meeting without its
+  own `projectId` in `state.json` takes this one.
 - `generation` (string, a lower-case UUID): the current preparation. The UI
   makes a new one each time it starts preparing and drops it when the project
   changes; anything else is not read.
