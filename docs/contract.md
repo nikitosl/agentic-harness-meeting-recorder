@@ -189,7 +189,8 @@ recording after it stops, is the transcript.
 ## <id>/state.json
 
 Written by the UI only; the recorder never touches it. Every field is
-optional; a missing or unreadable file means `{}`.
+optional; a missing or unreadable file, or one that is not a JSON object,
+means `{}`.
 
 ```json
 {
@@ -221,7 +222,9 @@ optional; a missing or unreadable file means `{}`.
   string for none). `sentAt` (ISO time) is set once the approved facts were
   written to `facts.json`. A new analysis drops `triage`.
 - `analysisStart` (object): a window is starting an analysis: `token` is
-  that window's own, `at` (ISO time) when it began. Only the window holding
+  that window's own, `at` (ISO time, stamped by the server's clock, which
+  also judges its age) when it began; one stamped in the future counts as
+  fresh. Only the window holding
   the token replaces it with `analysisConversationId` or clears it; one
   older than two minutes was left behind and may be taken over.
 
@@ -284,7 +287,9 @@ the state still has the analysis conversation the window showed and no
 `facts.json` aside to `analysis.prev.json` and `facts.prev.json` (when
 analysing again), writes the start into `state.json` (dropping `triage` and
 the old `analysisConversationId`), then deletes the `.prev.json` files. Any
-failed step moves the files back and leaves `state.json` as it was. So the
+failed step moves the files back and leaves `state.json` as it was; once the
+new `state.json` is in place, signals are ignored, so the moved files stay
+moved. So the
 old facts can be neither reviewed again nor read until the new ones are
 sent, and a failed start changes nothing. Readers ignore `*.prev.json`; one
 left behind (its deletion failed) is overwritten by the next reset.
