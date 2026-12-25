@@ -219,7 +219,13 @@ optional; a missing or unreadable file means `{}`.
   (missing while the fact waits), `text` the text as the user corrected it,
   `projectId` the project the user chose instead of the agent's (an empty
   string for none). `sentAt` (ISO time) is set once the approved facts were
-  written to `facts.json`. A new analysis drops `triage`.
+  written to `facts.json`, with the decisions they were built from. A new
+  analysis drops `triage`.
+
+The UI changes `state.json` while holding the lock folder `state.json.lock`
+next to it (`mkdir`; a lock older than a minute is stale and removed), from
+the read to the write, so two windows cannot overwrite each other's
+decisions.
 - `analysisConversationId` (string): the agent conversation analysing it.
 - `subtasks` (array): project subtasks earlier versions made from the
   meeting. `text` is the analysis task or transcript quote the subtask came
@@ -253,7 +259,8 @@ meeting is `done`, and from the Analyze button.
   Readers ignore points without `text` and fields of the wrong type.
 - `facts` (array, optional): every statement worth keeping, for the user to
   approve, correct or reject one by one. `id` (string, unique in the list;
-  readers number a missing or repeated one `f<position>`), `text` (string,
+  readers number a missing or repeated one `f<position>`, or
+  `f<position>-<n>` when that is taken too), `text` (string,
   required), `kind` (`fact`, `decision`, `task` or `risk`; anything else
   reads as `fact`), `projectId` (string: the project in `projects.json` the
   agent thinks it is about, empty for none) and `at` as above. An analysis
@@ -262,14 +269,19 @@ meeting is `done`, and from the Analyze button.
 
 ## <id>/analysis-claim/
 
-An empty folder the UI creates (`mkdir`) before it starts the automatic
-analysis of a meeting. Only one creator succeeds, so two open windows do not
-both analyse it. It is not removed; the Analyze button ignores it.
+An empty folder the UI creates (`mkdir`) before it starts the first analysis
+of a meeting, automatic or from the Analyze button. Only one creator
+succeeds, so two windows do not both analyse it. A claim older than two
+minutes is taken over (removed and created again); the UI removes it when
+the analysis fails to start. Analysing an analysed meeting again needs no
+claim: the UI first deletes `analysis.json` and `facts.json`, so the old
+facts can be neither reviewed again nor read until the new ones are sent.
 
 ## <id>/facts.json
 
-Written by the UI when the user sends the reviewed facts; the recorder never
-touches it. The facts the user approved, as the user left them, in the order
+Written by the UI when the user sends the reviewed facts, before it marks
+the meeting sent in `state.json`; if that fails, the UI deletes it again.
+The recorder never touches it. The facts the user approved, as the user left them, in the order
 of the analysis:
 
 ```json
