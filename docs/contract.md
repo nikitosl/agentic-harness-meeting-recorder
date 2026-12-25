@@ -277,14 +277,17 @@ Analyze button.
 
 ## Analysing again
 
-Analysing an analysed meeting again happens under the `state.json` lock:
-the UI moves `analysis.json` and `facts.json` aside to `analysis.prev.json`
-and `facts.prev.json`, marks the start in `state.json` (dropping `triage`
-and the old `analysisConversationId`), and deletes the `.prev.json` files
-once that is saved; if it cannot be saved, it moves them back. So the old
-facts can be neither reviewed again nor read until the new ones are sent,
-and a failed start leaves the meeting as it was. Readers ignore
-`*.prev.json`.
+The UI starts an analysis with one shell command that runs to the end on
+the server, even if the window goes away, under the `state.json` lock: if
+the state still has the analysis conversation the window showed and no
+`analysisStart` younger than two minutes, it moves `analysis.json` and
+`facts.json` aside to `analysis.prev.json` and `facts.prev.json` (when
+analysing again), writes the start into `state.json` (dropping `triage` and
+the old `analysisConversationId`), then deletes the `.prev.json` files. Any
+failed step moves the files back and leaves `state.json` as it was. So the
+old facts can be neither reviewed again nor read until the new ones are
+sent, and a failed start changes nothing. Readers ignore `*.prev.json`; one
+left behind (its deletion failed) is overwritten by the next reset.
 
 Once the analysis conversation exists, its start is never cleared: if its
 id cannot be recorded, `analysisStart` stays until it expires, so no second
