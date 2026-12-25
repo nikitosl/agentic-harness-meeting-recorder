@@ -27,8 +27,10 @@ rename), so a reader never sees half a file.
     live                 UI: an empty file while the user wants the live transcript
     live-transcript.json recorder: the live transcript so far, a draft
     live-chunks/         recorder only: audio chunks waiting for the speech server
-    state.json           UI: project, analysis conversation, backlog items
-    analysis.json        agent: decisions, tasks and risks
+    state.json           UI: projects, analysis conversation, triage decisions
+    analysis.json        agent: summary, decisions, tasks, risks and facts
+    analysis-claim/      UI: an empty folder claiming the automatic analysis
+    facts.json           UI: the facts the user approved, the only part projects read
     stop                 UI: an empty file asking the recorder to stop
 ```
 
@@ -191,20 +193,38 @@ optional; a missing or unreadable file means `{}`.
 
 ```json
 {
-  "projectId": "357c5e56-50ec-499f-8d25-14f6eb316fcf",
+  "projectIds": ["357c5e56-50ec-499f-8d25-14f6eb316fcf"],
   "analysisConversationId": "4f1c...",
-  "subtasks": [{ "text": "Import meetings", "projectId": "357c5e56-...", "subtaskId": "b6a1..." }]
+  "triage": {
+    "facts": {
+      "f1": { "status": "approved", "text": "Alerts go daily at 9" },
+      "f2": { "status": "rejected" },
+      "f3": { "projectId": "357c5e56-50ec-499f-8d25-14f6eb316fcf" }
+    },
+    "sentAt": "2026-12-25T10:00:00.000Z"
+  }
 }
 ```
 
-- `projectId` (string): the id of the project the meeting belongs to, in
-  `~/.agentic-harness/projects/projects.json`. An empty string means the user
-  chose no project; a missing field means none was chosen and the UI may
-  guess one from the title.
+- `projectIds` (array of strings): the ids of the projects the meeting
+  belongs to, in `~/.agentic-harness/projects/projects.json`. An empty list
+  means the user chose none; a missing field means none was chosen and the
+  UI may guess one from the title. For a meeting whose analysis has `facts`
+  the projects are those of its facts instead: of the facts not rejected
+  while the user reviews them, of the approved ones once sent (the UI saves
+  them here when it sends). Older versions wrote a single `projectId`, read
+  as a list of one (an empty string as none).
+- `triage` (object): the user's review of the analysis's `facts`. `facts`
+  maps a fact's `id` to the decision: `status` is `approved` or `rejected`
+  (missing while the fact waits), `text` the text as the user corrected it,
+  `projectId` the project the user chose instead of the agent's (an empty
+  string for none). `sentAt` (ISO time) is set once the approved facts were
+  written to `facts.json`. A new analysis drops `triage`.
 - `analysisConversationId` (string): the agent conversation analysing it.
-- `subtasks` (array): project subtasks made from the meeting. `text` is the
-  analysis task or transcript quote the subtask came from, `projectId` the
-  project holding it, `subtaskId` its id.
+- `subtasks` (array): project subtasks earlier versions made from the
+  meeting. `text` is the analysis task or transcript quote the subtask came
+  from, `projectId` the project holding it, `subtaskId` its id. The UI shows
+  them but no longer adds any.
 - `project` and `backlog` were written by older versions (a working
   directory and backlog items in its `.agent/backlog.json`); the UI keeps
   them but no longer reads them.
@@ -212,14 +232,17 @@ optional; a missing or unreadable file means `{}`.
 ## <id>/analysis.json
 
 Written by the analysing agent; the recorder never touches it. Its presence
-means the analysis is done.
+means the analysis is done. The UI starts the analysis on its own once a
+meeting is `done`, and from the Analyze button.
 
 ```json
 {
   "summary": "Agreed to record meetings locally.",
   "decisions": [{ "text": "Record locally", "at": 252 }],
   "tasks": [{ "text": "Import meetings", "owner": "Nikita", "due": "Friday", "at": 1335 }],
-  "risks": [{ "text": "Consent outside Zoom" }]
+  "risks": [{ "text": "Consent outside Zoom" }],
+  "facts": [{ "id": "f1", "text": "Meetings are recorded locally", "kind": "decision",
+              "projectId": "357c5e56-50ec-499f-8d25-14f6eb316fcf", "at": 252 }]
 }
 ```
 
@@ -228,6 +251,36 @@ means the analysis is done.
   with `text` (string, required) and `at` (number, optional: seconds from the
   start of the recording). Tasks may also have `owner` and `due` (strings).
   Readers ignore points without `text` and fields of the wrong type.
+- `facts` (array, optional): every statement worth keeping, for the user to
+  approve, correct or reject one by one. `id` (string, unique in the list;
+  readers number a missing or repeated one `f<position>`), `text` (string,
+  required), `kind` (`fact`, `decision`, `task` or `risk`; anything else
+  reads as `fact`), `projectId` (string: the project in `projects.json` the
+  agent thinks it is about, empty for none) and `at` as above. An analysis
+  without `facts`, written before they existed, needs no review: projects
+  read it whole. One with `facts` reaches projects only through `facts.json`.
+
+## <id>/analysis-claim/
+
+An empty folder the UI creates (`mkdir`) before it starts the automatic
+analysis of a meeting. Only one creator succeeds, so two open windows do not
+both analyse it. It is not removed; the Analyze button ignores it.
+
+## <id>/facts.json
+
+Written by the UI when the user sends the reviewed facts; the recorder never
+touches it. The facts the user approved, as the user left them, in the order
+of the analysis:
+
+```json
+[{ "id": "f1", "text": "Meetings are recorded locally, in the app", "kind": "decision",
+   "projectId": "357c5e56-50ec-499f-8d25-14f6eb316fcf", "at": 252 }]
+```
+
+Agents of projects and of meeting preparation read `meeting.json` and this
+file, and `analysis.json` only of a meeting without `facts.json` whose
+analysis has no `facts`. A meeting whose facts are not sent yet reaches no
+project.
 
 ## prep/<key>/
 
