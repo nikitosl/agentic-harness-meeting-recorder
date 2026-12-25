@@ -29,7 +29,7 @@ rename), so a reader never sees half a file.
     live-chunks/         recorder only: audio chunks waiting for the speech server
     state.json           UI: projects, analysis conversation, triage decisions
     analysis.json        agent: summary, decisions, tasks, risks and facts
-    analysis-claim/      UI: an empty folder claiming the automatic analysis
+    state.json.lock/     UI: held while a window changes state.json
     facts.json           UI: the facts the user approved, the only part projects read
     stop                 UI: an empty file asking the recorder to stop
 ```
@@ -219,13 +219,20 @@ optional; a missing or unreadable file means `{}`.
   (missing while the fact waits), `text` the text as the user corrected it,
   `projectId` the project the user chose instead of the agent's (an empty
   string for none). `sentAt` (ISO time) is set once the approved facts were
-  written to `facts.json`, with the decisions they were built from. A new
-  analysis drops `triage`.
+  written to `facts.json`. A new analysis drops `triage`.
+- `analysisStart` (object): a window is starting an analysis: `token` is
+  that window's own, `at` (ISO time) when it began. Only the window holding
+  the token replaces it with `analysisConversationId` or clears it; one
+  older than two minutes was left behind and may be taken over.
 
 The UI changes `state.json` while holding the lock folder `state.json.lock`
 next to it (`mkdir`; a lock older than a minute is stale and removed), from
 the read to the write, so two windows cannot overwrite each other's
-decisions.
+decisions. Starting an analysis and sending facts check the state they read
+under that lock: a start goes ahead only if the meeting still has the
+analysis conversation the window showed and no recent `analysisStart`;
+sending reads the decisions there, sends nothing when `sentAt` is already
+set, and refuses while an analysis is starting or another one replaced it.
 - `analysisConversationId` (string): the agent conversation analysing it.
 - `subtasks` (array): project subtasks earlier versions made from the
   meeting. `text` is the analysis task or transcript quote the subtask came
@@ -239,7 +246,8 @@ decisions.
 
 Written by the analysing agent; the recorder never touches it. Its presence
 means the analysis is done. The UI starts the analysis on its own once a
-meeting is `done`, and from the Analyze button.
+meeting is `done` (see `analysisStart` in `state.json`), and from the
+Analyze button.
 
 ```json
 {
@@ -267,20 +275,18 @@ meeting is `done`, and from the Analyze button.
   without `facts`, written before they existed, needs no review: projects
   read it whole. One with `facts` reaches projects only through `facts.json`.
 
-## <id>/analysis-claim/
+## Analysing again
 
-An empty folder the UI creates (`mkdir`) before it starts the first analysis
-of a meeting, automatic or from the Analyze button. Only one creator
-succeeds, so two windows do not both analyse it. A claim older than two
-minutes is taken over (removed and created again); the UI removes it when
-the analysis fails to start. Analysing an analysed meeting again needs no
-claim: the UI first deletes `analysis.json` and `facts.json`, so the old
-facts can be neither reviewed again nor read until the new ones are sent.
+Analysing an analysed meeting again first marks the start in `state.json`
+(dropping `triage` and the old `analysisConversationId`), then deletes
+`analysis.json` and `facts.json`, so the old facts can be neither reviewed
+again nor read until the new ones are sent.
 
 ## <id>/facts.json
 
-Written by the UI when the user sends the reviewed facts, before it marks
-the meeting sent in `state.json`; if that fails, the UI deletes it again.
+Written by the UI when the user sends the reviewed facts, under the
+`state.json` lock and before it marks the meeting sent there; if that
+fails, the UI deletes it again and reports when it cannot.
 The recorder never touches it. The facts the user approved, as the user left them, in the order
 of the analysis:
 
